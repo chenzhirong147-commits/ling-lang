@@ -467,6 +467,7 @@ pub fn lower(program: &Program, sema: &SemaInfo) -> MirModule {
                     &mut extra_funcs,
                     &mut par_counter,
                 );
+                builder.record_param_types(&f.params);
                 builder.init_top_consts(&top_consts);
                 builder.lower_stmts(&f.body);
                 module.functions.push(builder.finish());
@@ -481,6 +482,7 @@ pub fn lower(program: &Program, sema: &SemaInfo) -> MirModule {
                         &mut extra_funcs,
                         &mut par_counter,
                     );
+                    builder.record_param_types(&m.params);
                     builder.init_top_consts(&top_consts);
                     builder.lower_stmts(&m.body);
                     module.functions.push(builder.finish());
@@ -551,6 +553,7 @@ pub fn lower(program: &Program, sema: &SemaInfo) -> MirModule {
 struct LoopTargets {
     continue_bb: BlockId,
     break_bb: BlockId,
+    try_depth: usize,
 }
 
 struct FuncBuilder<'a> {
@@ -558,6 +561,7 @@ struct FuncBuilder<'a> {
     params: Vec<String>,
     next_reg: Reg,
     vars: HashMap<String, Reg>,
+    var_types: HashMap<String, String>,
     blocks: Vec<BasicBlock>,
     cur_bb: BlockId,
     terminated: bool,
@@ -592,6 +596,7 @@ impl<'a> FuncBuilder<'a> {
             params,
             next_reg,
             vars,
+            var_types: HashMap::new(),
             blocks: vec![entry],
             cur_bb: 0,
             terminated: false,
@@ -600,6 +605,123 @@ impl<'a> FuncBuilder<'a> {
             sema,
             extra_funcs,
             par_counter,
+        }
+    }
+
+    fn record_param_types(&mut self, params: &[Param]) {
+        for p in params {
+            if let Some(tn) = self.type_expr_nominal_name(&p.ty) {
+                self.var_types.insert(p.name.clone(), tn);
+            }
+        }
+    }
+
+    fn type_expr_nominal_name(&self, ty: &TypeExpr) -> Option<String> {
+        let resolved = self.sema.resolve_type(ty);
+        match resolved {
+            TypeExpr::Named(n) | TypeExpr::Generic { name: n, .. } => Some(n),
+            TypeExpr::Optional(inner) => self.type_expr_nominal_name(&inner),
+            _ => None,
+        }
+    }
+
+    fn infer_expr_nominal_type(&self, expr: &Expr) -> Option<String> {
+        match &expr.kind {
+            ExprKind::StructInit { name, .. } => Some(name.clone()),
+            ExprKind::Ident(n) => {
+                if let Some(tn) = self.var_types.get(n) {
+                    return Some(tn.clone());
+                }
+                if let Some((en, _)) = self.sema.enum_variants.get(n) {
+                    return Some(en.clone());
+                }
+                None
+            }
+            ExprKind::Call { callee, .. } | ExprKind::Pipe { callee, .. } => {
+                if let Some(f) = self.sema.flows.get(callee) {
+                    return self.type_expr_nominal_name(&f.ret_ty);
+                }
+                if let Some(t) = self.sema.tasks.get(callee) {
+                    return self.type_expr_nominal_name(&t.ret_ty);
+                }
+                if let Some((en, _)) = self.sema.enum_variants.get(callee) {
+                    return Some(en.clone());
+                }
+                if let Some((recv, mname)) = callee.split_once('.') {
+                    if let Some(rtn) = self.var_types.get(recv) {
+                        if let Some(md) = self.sema.impl_methods.get(&(rtn.clone(), mname.to_string())) {
+                            return self.type_expr_nominal_name(&md.ret_ty);
+                        }
+                    }
+                }
+                None
+            }
+            ExprKind::MethodCall { object, method, .. } => {
+                if let Some(rtn) = self.infer_expr_nominal_type(object) {
+                    if let Some(md) = self.sema.impl_methods.get(&(rtn, method.clone())) {
+                        return self.type_expr_nominal_name(&md.ret_ty);
+                    }
+                }
+                None
+            }
+            ExprKind::FieldAccess { object, field }
+            | ExprKind::OptionalFieldAccess { object, field } => {
+                if let ExprKind::Ident(en) = &object.kind {
+                    let qual = format!("{}.{}", en, field);
+                    if let Some((ename, _)) = self.sema.enum_variants.get(&qual) {
+                        return Some(ename.clone());
+                    }
+                }
+                if let Some(sname) = self.infer_expr_nominal_type(object) {
+                    if let Some(sdecl) = self.sema.structs.get(&sname) {
+                        if let Some(fdecl) = sdecl.fields.iter().find(|f| &f.name == field) {
+                            return self.type_expr_nominal_name(&fdecl.ty);
+                        }
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn resolve_method_args(
+        &mut self,
+        recv_type_opt: Option<&str>,
+        method_name: &str,
+        lowered_args: &[(Option<String>, Reg)],
+    ) -> Vec<Reg> {
+        let mdecl_opt = recv_type_opt
+            .and_then(|tn| {
+                self.sema
+                    .impl_methods
+                    .get(&(tn.to_string(), method_name.to_string()))
+            })
+            .or_else(|| {
+                let mut matches = self
+                    .sema
+                    .impl_methods
+                    .iter()
+                    .filter(|((_, mn), _)| mn == method_name)
+                    .map(|(_, d)| d);
+                let first = matches.next()?;
+                if matches.next().is_none() {
+                    Some(first)
+                } else {
+                    None
+                }
+            });
+        if let Some(mdecl) = mdecl_opt {
+            let non_self: Vec<Param> = mdecl
+                .params
+                .iter()
+                .enumerate()
+                .filter(|(i, p)| !(*i == 0 && p.name == "自身"))
+                .map(|(_, p)| p.clone())
+                .collect();
+            self.resolve_flow_args(&non_self, lowered_args)
+        } else {
+            lowered_args.iter().map(|(_, r)| *r).collect()
         }
     }
 
@@ -656,6 +778,9 @@ impl<'a> FuncBuilder<'a> {
             match stmt {
                 Stmt::Const { name, value, .. } | Stmt::Assign { name, value, .. } => {
                     let v = self.lower_expr(value);
+                    if let Some(tn) = self.infer_expr_nominal_type(value) {
+                        self.var_types.insert(name.clone(), tn);
+                    }
                     if let Some(&existing) = self.vars.get(name) {
                         self.emit(MirInst::Copy {
                             dst: existing,
@@ -1044,6 +1169,7 @@ impl<'a> FuncBuilder<'a> {
                     self.loop_stack.push(LoopTargets {
                         continue_bb: step_bb,
                         break_bb: exit_bb,
+                        try_depth: self.try_stack.len(),
                     });
                     self.lower_stmts(body);
                     self.loop_stack.pop();
@@ -1128,6 +1254,7 @@ impl<'a> FuncBuilder<'a> {
                     self.loop_stack.push(LoopTargets {
                         continue_bb: step_bb,
                         break_bb: exit_bb,
+                        try_depth: self.try_stack.len(),
                     });
                     self.lower_stmts(body);
                     self.loop_stack.pop();
@@ -1152,15 +1279,19 @@ impl<'a> FuncBuilder<'a> {
                     self.switch_to(exit_bb);
                 }
                 Stmt::Break { .. } => {
-                    if let Some(t) = self.loop_stack.last() {
-                        self.terminate(Terminator::Jump { target: t.break_bb });
+                    if let Some(t) = self.loop_stack.last().map(|l| (l.break_bb, l.try_depth)) {
+                        for _ in 0..self.try_stack.len().saturating_sub(t.1) {
+                            self.emit(MirInst::TryExit);
+                        }
+                        self.terminate(Terminator::Jump { target: t.0 });
                     }
                 }
                 Stmt::Continue { .. } => {
-                    if let Some(t) = self.loop_stack.last() {
-                        self.terminate(Terminator::Jump {
-                            target: t.continue_bb,
-                        });
+                    if let Some(t) = self.loop_stack.last().map(|l| (l.continue_bb, l.try_depth)) {
+                        for _ in 0..self.try_stack.len().saturating_sub(t.1) {
+                            self.emit(MirInst::TryExit);
+                        }
+                        self.terminate(Terminator::Jump { target: t.0 });
                     }
                 }
                 Stmt::Parallel { bindings, .. } => {
@@ -1503,8 +1634,14 @@ impl<'a> FuncBuilder<'a> {
                 method,
                 args,
             } => {
+                let recv_type = self.infer_expr_nominal_type(object);
                 let obj = self.lower_expr(object);
-                let arg_regs: Vec<Reg> = args.iter().map(|a| self.lower_expr(&a.value)).collect();
+                let lowered_args: Vec<(Option<String>, Reg)> = args
+                    .iter()
+                    .map(|a| (a.name.clone(), self.lower_expr(&a.value)))
+                    .collect();
+                let arg_regs =
+                    self.resolve_method_args(recv_type.as_deref(), method, &lowered_args);
                 let dst = self.alloc_reg();
                 self.emit(MirInst::CallMethod {
                     dst,
@@ -1898,7 +2035,9 @@ impl<'a> FuncBuilder<'a> {
             });
         } else if let Some((recv_name, method_name)) = callee.split_once('.') {
             if let Some(&recv_reg) = self.vars.get(recv_name) {
-                let pos_args = lowered_args.into_iter().map(|(_, r)| r).collect();
+                let recv_type = self.var_types.get(recv_name).cloned();
+                let pos_args =
+                    self.resolve_method_args(recv_type.as_deref(), method_name, &lowered_args);
                 self.emit(MirInst::CallMethod {
                     dst,
                     object: recv_reg,

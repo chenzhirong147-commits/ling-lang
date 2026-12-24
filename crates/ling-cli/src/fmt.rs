@@ -9,10 +9,11 @@ pub enum FmtStyle {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StrMode {
     None,
-    Quoted,    // "..." / “...”
-    AnglePair, // 《《...》》
-    Corner,    // 『...』
-    Triple,    // """..."""
+    QuotedAscii, // "..."
+    QuotedZh,    // “...”
+    AnglePair,   // 《《...》》
+    Corner,      // 『...』
+    Triple,      // """..."""
 }
 
 pub fn format_source(source: &str, style: FmtStyle) -> String {
@@ -33,10 +34,12 @@ pub fn format_source(source: &str, style: FmtStyle) -> String {
                 if trimmed == close_delim {
                     out.push(format!("{}{}", "    ".repeat(indent), converted_close));
                 } else {
-                    let body = trimmed
-                        .trim_end_matches(close_delim)
-                        .replace("{{", "【【")
-                        .replace("}}", "】】");
+                    let raw_body = trimmed.trim_end_matches(close_delim);
+                    let body = if style == FmtStyle::Zh {
+                        raw_body.replace("{{", "【【").replace("}}", "】】")
+                    } else {
+                        raw_body.to_string()
+                    };
                     out.push(format!(
                         "{}{}{}",
                         "    ".repeat(indent + 1),
@@ -126,7 +129,7 @@ fn convert_line_style(line: &str, style: FmtStyle) -> (String, Option<&'static s
         let ch = chars[i];
 
         match mode {
-            StrMode::Quoted => {
+            StrMode::QuotedAscii | StrMode::QuotedZh => {
                 // 处理转义字符（例如 \"、\”、\\、\n），避免提前退出字符串
                 if ch == '\\' && i + 1 < chars.len() {
                     out.push(ch);
@@ -134,7 +137,9 @@ fn convert_line_style(line: &str, style: FmtStyle) -> (String, Option<&'static s
                     i += 2;
                     continue;
                 }
-                if ch == '"' || ch == '”' {
+                let is_close = (mode == StrMode::QuotedAscii && ch == '"')
+                    || (mode == StrMode::QuotedZh && ch == '”');
+                if is_close {
                     mode = StrMode::None;
                     out.push('”');
                 } else if ch == '{' && i + 1 < chars.len() && chars[i + 1] == '{' {
@@ -252,8 +257,14 @@ fn convert_line_style(line: &str, style: FmtStyle) -> (String, Option<&'static s
             i += 1;
             continue;
         }
-        if ch == '"' || ch == '“' {
-            mode = StrMode::Quoted;
+        if ch == '"' {
+            mode = StrMode::QuotedAscii;
+            out.push('“');
+            i += 1;
+            continue;
+        }
+        if ch == '“' {
+            mode = StrMode::QuotedZh;
             out.push('“');
             i += 1;
             continue;
@@ -360,12 +371,14 @@ fn count_outside_strings(line: &str, targets: &[char]) -> usize {
     while i < chars.len() {
         let ch = chars[i];
         match mode {
-            StrMode::Quoted => {
+            StrMode::QuotedAscii | StrMode::QuotedZh => {
                 if ch == '\\' && i + 1 < chars.len() {
                     i += 2;
                     continue;
                 }
-                if ch == '"' || ch == '”' {
+                if (mode == StrMode::QuotedAscii && ch == '"')
+                    || (mode == StrMode::QuotedZh && ch == '”')
+                {
                     mode = StrMode::None;
                 }
                 i += 1;
@@ -417,8 +430,13 @@ fn count_outside_strings(line: &str, targets: &[char]) -> usize {
             i += 1;
             continue;
         }
-        if ch == '"' || ch == '“' {
-            mode = StrMode::Quoted;
+        if ch == '"' {
+            mode = StrMode::QuotedAscii;
+            i += 1;
+            continue;
+        }
+        if ch == '“' {
+            mode = StrMode::QuotedZh;
             i += 1;
             continue;
         }
@@ -441,5 +459,17 @@ mod tests {
         assert!(out.contains("《《https://example.com/a:b》》 # note: x, y"), "{}", out);
         assert!(out.contains("“他说: \\\"ok:1\\\"”"), "{}", out);
         assert!(out.contains("若 x 》＝ 1 && x ！＝ 2 ｛"), "{}", out);
+    }
+
+    #[test]
+    fn test_fmt_chinese_quote_with_ascii_double_quote_and_keep_style() {
+        let src = "流程 测（）-》 文本 ｛\n    话 ＝ “他说 \"hi:1\" 很好”\n    返回 话\n｝\n";
+        let out = format_source(src, FmtStyle::Zh);
+        assert!(out.contains("话 ＝ “他说 \"hi:1\" 很好”"), "{}", out);
+
+        let keep_src = "任务 测(a: 文本) -> 文本 {\n提示: \"\"\"\n{{a}} ok\n\"\"\"\n}\n";
+        let keep_out = format_source(keep_src, FmtStyle::Keep);
+        assert!(keep_out.contains("{{a}} ok"), "{}", keep_out);
+        assert!(keep_out.contains("\"\"\""), "{}", keep_out);
     }
 }

@@ -71,10 +71,18 @@
         返回 假
     ｝
     指针 ＝ 调动态库（“kernel32.dll”，“GlobalLock”，“整数”，【句柄】）
-    若 指针 ！＝ 0 ｛
-        写内存文本（指针，0，内容，真）
-        调动态库（“kernel32.dll”，“GlobalUnlock”，“整数”，【句柄】）
-        调动态库（“user32.dll”，“SetClipboardData”，“整数”，【13，句柄】）
+    若 指针 ＝＝ 0 ｛
+        调动态库（“kernel32.dll”，“GlobalFree”，“整数”，【句柄】）
+        调动态库（“user32.dll”，“CloseClipboard”，“整数”）
+        返回 假
+    ｝
+    写内存文本（指针，0，内容，真）
+    调动态库（“kernel32.dll”，“GlobalUnlock”，“整数”，【句柄】）
+    设好 ＝ 调动态库（“user32.dll”，“SetClipboardData”，“整数”，【13，句柄】）
+    若 设好 ＝＝ 0 ｛
+        调动态库（“kernel32.dll”，“GlobalFree”，“整数”，【句柄】）
+        调动态库（“user32.dll”，“CloseClipboard”，“整数”）
+        返回 假
     ｝
     调动态库（“user32.dll”，“CloseClipboard”，“整数”）
     返回 真

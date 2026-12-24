@@ -150,9 +150,14 @@ impl<'a, R: BufRead, W: Write> DapSession<'a, R, W> {
         self.consts.clear();
 
         let mut first_flow: Option<String> = None;
+        let mut main_flow: Option<String> = None;
+        let mut pending_consts: Vec<ConstDecl> = Vec::new();
         for decl in prog.decls {
             match decl {
                 TopDecl::Flow(f) => {
+                    if f.name == "主流程" {
+                        main_flow = Some(f.name.clone());
+                    }
                     if first_flow.is_none() && !f.name.starts_with("__") {
                         first_flow = Some(f.name.clone());
                     }
@@ -173,13 +178,18 @@ impl<'a, R: BufRead, W: Write> DapSession<'a, R, W> {
                     }
                 }
                 TopDecl::Const(c) => {
-                    let val = self.eval_expr(&c.value);
-                    self.consts.insert(c.name, val);
+                    pending_consts.push(c);
                 }
                 _ => {}
             }
         }
-        first_flow.ok_or_else(|| "文件中没有可调试的 `流程` / `函数`".to_string())
+        for c in pending_consts {
+            let val = self.eval_expr(&c.value);
+            self.consts.insert(c.name, val);
+        }
+        main_flow
+            .or(first_flow)
+            .ok_or_else(|| "文件中没有可调试的 `流程` / `函数`".to_string())
     }
 
     fn wait_while_paused(&mut self, reason: &str, line: usize) {
@@ -314,13 +324,25 @@ impl<'a, R: BufRead, W: Write> DapSession<'a, R, W> {
     }
 
     fn handle_set_breakpoints(&mut self, req: &Value) {
-        self.breakpoints.clear();
+        let req_path = req["arguments"]["source"]["path"].as_str().unwrap_or("");
+        let matches_program = req_path.is_empty()
+            || self.program_path.is_empty()
+            || normalize_path_cmp(req_path) == normalize_path_cmp(&self.program_path);
         let mut verified = Vec::new();
-        if let Some(arr) = req["arguments"]["breakpoints"].as_array() {
+        if matches_program {
+            self.breakpoints.clear();
+            if let Some(arr) = req["arguments"]["breakpoints"].as_array() {
+                for bp in arr {
+                    if let Some(line) = bp["line"].as_u64() {
+                        self.breakpoints.insert(line as usize);
+                        verified.push(json!({ "verified": true, "line": line }));
+                    }
+                }
+            }
+        } else if let Some(arr) = req["arguments"]["breakpoints"].as_array() {
             for bp in arr {
                 if let Some(line) = bp["line"].as_u64() {
-                    self.breakpoints.insert(line as usize);
-                    verified.push(json!({ "verified": true, "line": line }));
+                    verified.push(json!({ "verified": false, "line": line }));
                 }
             }
         }
@@ -548,7 +570,13 @@ impl<'a, R: BufRead, W: Write> DapSession<'a, R, W> {
                     let tgt = self.eval_expr(target);
                     for arm in arms {
                         match &arm.pattern {
-                            None => return self.exec_stmts(&arm.body),
+                            None => {
+                                let sig = self.exec_stmts(&arm.body);
+                                if !matches!(sig, FlowSignal::None) {
+                                    return sig;
+                                }
+                                break;
+                            }
                             Some(pat) => {
                                 if let Some(binds) = self.try_match_adt(&tgt, pat) {
                                     if let Some(top) = self.frames.last_mut() {
@@ -556,11 +584,19 @@ impl<'a, R: BufRead, W: Write> DapSession<'a, R, W> {
                                             top.locals.insert(k, v);
                                         }
                                     }
-                                    return self.exec_stmts(&arm.body);
+                                    let sig = self.exec_stmts(&arm.body);
+                                    if !matches!(sig, FlowSignal::None) {
+                                        return sig;
+                                    }
+                                    break;
                                 }
                                 let pv = self.eval_expr(pat);
                                 if tgt == pv {
-                                    return self.exec_stmts(&arm.body);
+                                    let sig = self.exec_stmts(&arm.body);
+                                    if !matches!(sig, FlowSignal::None) {
+                                        return sig;
+                                    }
+                                    break;
                                 }
                             }
                         }
@@ -575,8 +611,9 @@ impl<'a, R: BufRead, W: Write> DapSession<'a, R, W> {
                     err_var,
                     catch_body,
                     ..
-                } => {
-                    if let FlowSignal::Throw(err) = self.exec_stmts(try_body) {
+                } => match self.exec_stmts(try_body) {
+                    FlowSignal::None => {}
+                    FlowSignal::Throw(err) => {
                         if let Some(top) = self.frames.last_mut() {
                             top.locals.insert(err_var.clone(), LingVal::Str(err));
                         }
@@ -585,7 +622,8 @@ impl<'a, R: BufRead, W: Write> DapSession<'a, R, W> {
                             return s;
                         }
                     }
-                }
+                    other => return other,
+                },
                 Stmt::Break { .. } => return FlowSignal::Break,
                 Stmt::Continue { .. } => return FlowSignal::Continue,
                 Stmt::Return { value, .. } => {
@@ -726,7 +764,12 @@ impl<'a, R: BufRead, W: Write> DapSession<'a, R, W> {
                 let iv = self.eval_expr(index);
                 match (tv, iv) {
                     (LingVal::List(l), LingVal::Int(i)) => {
-                        l.get(i.max(0) as usize).cloned().unwrap_or(LingVal::Null)
+                        let norm = if i < 0 { l.len() as i64 + i } else { i };
+                        if norm >= 0 {
+                            l.get(norm as usize).cloned().unwrap_or(LingVal::Null)
+                        } else {
+                            LingVal::Null
+                        }
                     }
                     (LingVal::Map(m), k) => m
                         .get(&k.to_display_string())
@@ -899,12 +942,21 @@ fn eval_binary_val(op: BinOp, l: LingVal, r: LingVal) -> LingVal {
             _ => LingVal::Null,
         },
         BinOp::Div => match (l, r) {
-            (LingVal::Int(a), LingVal::Int(b)) if b != 0 => LingVal::Int(a / b),
+            (LingVal::Int(a), LingVal::Int(b)) if b != 0 => {
+                a.checked_div(b).map(LingVal::Int).unwrap_or(LingVal::Null)
+            }
             (LingVal::Float(a), LingVal::Float(b)) if b != 0.0 => LingVal::Float(a / b),
+            (LingVal::Int(a), LingVal::Float(b)) if b != 0.0 => LingVal::Float(a as f64 / b),
+            (LingVal::Float(a), LingVal::Int(b)) if b != 0 => LingVal::Float(a / b as f64),
             _ => LingVal::Null,
         },
         BinOp::Mod => match (l, r) {
-            (LingVal::Int(a), LingVal::Int(b)) if b != 0 => LingVal::Int(a % b),
+            (LingVal::Int(a), LingVal::Int(b)) if b != 0 => {
+                a.checked_rem(b).map(LingVal::Int).unwrap_or(LingVal::Null)
+            }
+            (LingVal::Float(a), LingVal::Float(b)) if b != 0.0 => LingVal::Float(a % b),
+            (LingVal::Int(a), LingVal::Float(b)) if b != 0.0 => LingVal::Float(a as f64 % b),
+            (LingVal::Float(a), LingVal::Int(b)) if b != 0 => LingVal::Float(a % b as f64),
             _ => LingVal::Null,
         },
         BinOp::Eq => LingVal::Bool(l == r),
@@ -924,6 +976,19 @@ fn cmp_num(l: &LingVal, r: &LingVal) -> Option<std::cmp::Ordering> {
         (LingVal::Int(a), LingVal::Float(b)) => (*a as f64).partial_cmp(b),
         (LingVal::Float(a), LingVal::Int(b)) => a.partial_cmp(&(*b as f64)),
         _ => None,
+    }
+}
+
+fn normalize_path_cmp(p: &str) -> String {
+    let s = Path::new(p)
+        .canonicalize()
+        .map(|cp| cp.to_string_lossy().to_string())
+        .unwrap_or_else(|_| p.to_string());
+    let norm = s.replace('\\', "/");
+    if cfg!(windows) {
+        norm.to_lowercase()
+    } else {
+        norm
     }
 }
 
@@ -1119,5 +1184,59 @@ mod tests {
         assert!(out_str.contains("\"result\":\"15\""));
         assert!(out_str.contains("返回值: 42"));
         assert!(out_str.contains("\"event\":\"terminated\""));
+    }
+
+    #[test]
+    fn test_dap_match_fallthrough_try_return_negative_index_and_other_file_bp() {
+        let tmp = std::env::temp_dir().join("ling_dap_regression_test.ling");
+        std::fs::write(
+            &tmp,
+            "函数 试返（）-》 整数 ｛\n\
+             \x20\x20\x20\x20尝试 ｛\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20返回 7\n\
+             \x20\x20\x20\x20｝ 捕获 错 ｛\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20返回 0\n\
+             \x20\x20\x20\x20｝\n\
+             \x20\x20\x20\x20返回 99\n\
+             ｝\n\
+             流程 主流程（）-》 整数 ｛\n\
+             \x20\x20\x20\x20数 ＝ 0\n\
+             \x20\x20\x20\x20匹配 “甲” ｛\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20“甲”：｛ 数 ＝ 10 ｝\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20默认：｛ 数 ＝ 1 ｝\n\
+             \x20\x20\x20\x20｝\n\
+             \x20\x20\x20\x20表 ＝ 【100，200，300】\n\
+             \x20\x20\x20\x20返回 数 ＋ 试返（）＋ 表【-1】\n\
+             ｝\n",
+        )
+        .unwrap();
+
+        let mut input = String::new();
+        input.push_str(&frame_dap(json!({ "seq": 1, "type": "request", "command": "initialize" })));
+        input.push_str(&frame_dap(json!({
+            "seq": 2, "type": "request", "command": "launch",
+            "arguments": { "program": tmp.to_string_lossy() }
+        })));
+        // 先设主文件断点，再发其他文件的空断点表，主文件断点不应被清空
+        input.push_str(&frame_dap(json!({
+            "seq": 3, "type": "request", "command": "setBreakpoints",
+            "arguments": { "source": { "path": tmp.to_string_lossy() }, "breakpoints": [{ "line": 16 }] }
+        })));
+        input.push_str(&frame_dap(json!({
+            "seq": 4, "type": "request", "command": "setBreakpoints",
+            "arguments": { "source": { "path": "other_unrelated_file.ling" }, "breakpoints": [] }
+        })));
+        input.push_str(&frame_dap(json!({ "seq": 5, "type": "request", "command": "configurationDone" })));
+        input.push_str(&frame_dap(json!({ "seq": 6, "type": "request", "command": "continue" })));
+        input.push_str(&frame_dap(json!({ "seq": 7, "type": "request", "command": "disconnect" })));
+
+        let mut reader = Cursor::new(input.into_bytes());
+        let mut out_bytes = Vec::new();
+        run_dap_loop(&mut reader, &mut out_bytes);
+        let _ = std::fs::remove_file(&tmp);
+
+        let out_str = String::from_utf8(out_bytes).unwrap();
+        assert!(out_str.contains("\"event\":\"stopped\""), "主文件断点不应被其他文件覆盖: {}", out_str);
+        assert!(out_str.contains("返回值: 317"), "匹配后继续执行 + 尝试提前返回 + 负索引应得 317: {}", out_str);
     }
 }

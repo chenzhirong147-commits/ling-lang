@@ -330,9 +330,23 @@ fn percent_decode_uri(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+fn utf16_col_to_char_idx(line_text: &str, utf16_col: usize) -> usize {
+    let mut cur_utf16 = 0usize;
+    let mut char_idx = 0usize;
+    for ch in line_text.chars() {
+        if cur_utf16 >= utf16_col {
+            break;
+        }
+        cur_utf16 += ch.len_utf16();
+        char_idx += 1;
+    }
+    char_idx
+}
+
 fn compute_completions(source: &str, line: usize, col: usize) -> Vec<Value> {
     let line_text = source.lines().nth(line).unwrap_or("");
-    let prefix: String = line_text.chars().take(col).collect();
+    let char_col = utf16_col_to_char_idx(line_text, col);
+    let prefix: String = line_text.chars().take(char_col).collect();
     let ast = parse(source).ok().or_else(|| {
         // 用户刚敲下 `变量.` / `变量。` 时当前行未写完，临时补占位标识符以便仍能解析出完整符号表
         let patched: String = source
@@ -341,7 +355,7 @@ fn compute_completions(source: &str, line: usize, col: usize) -> Vec<Value> {
             .map(|(i, l)| {
                 if i == line {
                     let chars: Vec<char> = l.chars().collect();
-                    let split = col.min(chars.len());
+                    let split = char_col.min(chars.len());
                     let left: String = chars[..split].iter().collect();
                     let right: String = chars[split..].iter().collect();
                     format!("{}__ling_complete__{}", left, right)
@@ -354,7 +368,7 @@ fn compute_completions(source: &str, line: usize, col: usize) -> Vec<Value> {
         parse(&patched).ok()
     });
 
-    // 1. 字段补全：触发在 `变量.` 或 `变量。` 之后
+    // 1. 字段与绑定方法补全：触发在 `变量.` 或 `变量。` 之后
     if let Some(before_dot) = prefix
         .strip_suffix('.')
         .or_else(|| prefix.strip_suffix('。'))
@@ -369,7 +383,7 @@ fn compute_completions(source: &str, line: usize, col: usize) -> Vec<Value> {
             .collect();
         if let Some(prog) = &ast {
             if let Some(struct_decl) = resolve_var_struct(prog, &var_name) {
-                return struct_decl
+                let mut dot_items: Vec<Value> = struct_decl
                     .fields
                     .iter()
                     .map(|f| {
@@ -381,6 +395,26 @@ fn compute_completions(source: &str, line: usize, col: usize) -> Vec<Value> {
                         })
                     })
                     .collect();
+                for d in &prog.decls {
+                    if let TopDecl::Impl(im) = d {
+                        if im.target == struct_decl.name {
+                            for m in &im.methods {
+                                let params: Vec<String> = m
+                                    .params
+                                    .iter()
+                                    .map(|p| format!("{}：{}", p.name, format_type_expr(&p.ty)))
+                                    .collect();
+                                dot_items.push(json!({
+                                    "label": m.name,
+                                    "kind": 2, // Method
+                                    "detail": format!("方法（{}）-》 {}", params.join("，"), format_type_expr(&m.ret_ty)),
+                                    "documentation": m.doc.clone().unwrap_or_default()
+                                }));
+                            }
+                        }
+                    }
+                }
+                return dot_items;
             }
         }
     }
@@ -388,10 +422,10 @@ fn compute_completions(source: &str, line: usize, col: usize) -> Vec<Value> {
     // 2. 通用补全：关键字 + 内置函数 + 当前文件声明的结构/任务/流程/工具
     let mut items = Vec::new();
     for kw in [
-        "结构", "类型", "常量", "任务", "流程", "函数", "工具", "模型", "策略", "测试", "引入",
-        "作为", "若", "否则", "若语义", "匹配", "默认", "尝试", "捕获", "抛出", "并行", "遍历",
-        "在", "循环", "跳出", "继续", "返回", "调用", "断言", "断言语义", "文本", "整数",
-        "小数", "布尔", "图片", "文件", "映射", "真", "假", "无",
+        "结构", "类型", "实现", "自身", "常量", "任务", "流程", "函数", "工具", "模型", "策略",
+        "测试", "引入", "作为", "若", "否则", "若语义", "匹配", "默认", "尝试", "捕获", "抛出",
+        "并行", "遍历", "在", "循环", "跳出", "继续", "返回", "调用", "断言", "断言语义", "文本",
+        "整数", "小数", "布尔", "图片", "文件", "映射", "真", "假", "无",
     ] {
         items.push(json!({ "label": kw, "kind": 14, "detail": "灵语关键字" }));
     }
@@ -503,7 +537,6 @@ fn compute_completions(source: &str, line: usize, col: usize) -> Vec<Value> {
         ("接收", "接收（通道句柄）-》 任意"),
         ("尝试接收", "尝试接收（通道句柄）-》 任意"),
         ("关闭通道", "关闭通道（通道句柄）-》 布尔"),
-        ("实现", "实现 结构体名 ｛ 函数 方法名（自身）... ｝"),
     ] {
         items.push(json!({ "label": bi.0, "kind": 3, "detail": bi.1 }));
     }
@@ -596,6 +629,41 @@ fn compute_hover(source: &str, line: usize, col: usize) -> Option<Value> {
                 );
                 return Some(json!({ "contents": { "kind": "markdown", "value": md } }));
             }
+            TopDecl::TypeAlias(ta) if ta.name == word => {
+                let md = format!(
+                    "**类型 / 代数枚举 `{}`**\n```ling\n类型 {} ＝ {}\n```",
+                    ta.name,
+                    ta.name,
+                    format_type_expr(&ta.ty)
+                );
+                return Some(json!({ "contents": { "kind": "markdown", "value": md } }));
+            }
+            TopDecl::Const(c) if c.name == word => {
+                let ty_s = c
+                    .ty
+                    .as_ref()
+                    .map(|t| format!("：{}", format_type_expr(t)))
+                    .unwrap_or_default();
+                let md = format!("**常量**\n```ling\n常量 {}{}\n```", c.name, ty_s);
+                return Some(json!({ "contents": { "kind": "markdown", "value": md } }));
+            }
+            TopDecl::Impl(im) => {
+                if let Some(m) = im.methods.iter().find(|m| m.name == word) {
+                    let params: Vec<String> = m
+                        .params
+                        .iter()
+                        .map(|p| format!("{}：{}", p.name, format_type_expr(&p.ty)))
+                        .collect();
+                    let md = format!(
+                        "**`{}` 绑定方法**\n```ling\n函数 {}（{}）-》 {}\n```",
+                        im.target,
+                        m.name,
+                        params.join("，"),
+                        format_type_expr(&m.ret_ty)
+                    );
+                    return Some(json!({ "contents": { "kind": "markdown", "value": md } }));
+                }
+            }
             TopDecl::Tool(t) if t.name == word => {
                 let md = format!(
                     "**外部工具 `{}`**\n- 来源: `{}`\n- 说明: {}",
@@ -628,11 +696,14 @@ fn compute_definition(uri: &str, source: &str, line: usize, col: usize) -> Optio
     let prog = parse(source).ok()?;
     let target_span: Option<Span> = prog.decls.iter().find_map(|d| match d {
         TopDecl::Struct(s) if s.name == word => Some(s.span),
+        TopDecl::TypeAlias(ta) if ta.name == word => Some(ta.span),
+        TopDecl::Const(c) if c.name == word => Some(c.span),
         TopDecl::Task(t) if t.name == word => Some(t.span),
         TopDecl::Flow(f) if f.name == word => Some(f.span),
         TopDecl::Tool(t) if t.name == word => Some(t.span),
         TopDecl::Model(m) if m.name == word => Some(m.span),
         TopDecl::Policy(p) if p.name == word => Some(p.span),
+        TopDecl::Impl(im) => im.methods.iter().find(|m| m.name == word).map(|m| m.span),
         _ => None,
     });
     let span = target_span?;
@@ -760,7 +831,8 @@ fn word_at_position(source: &str, line: usize, col: usize) -> Option<String> {
     if chars.is_empty() {
         return None;
     }
-    let idx = col.min(chars.len().saturating_sub(1));
+    let char_col = utf16_col_to_char_idx(line_text, col);
+    let idx = char_col.min(chars.len().saturating_sub(1));
     if !is_word_char(chars[idx]) {
         return None;
     }
@@ -907,6 +979,48 @@ mod tests {
         let arr = actions.as_array().unwrap();
         assert!(!arr.is_empty());
         assert!(arr[0]["title"].as_str().unwrap().contains("E0010"));
+    }
+
+    #[test]
+    fn test_lsp_utf16_word_impl_dot_completion_and_definition() {
+        // UTF-16: '🎉' 占 2 个 UTF-16 code units，后面紧跟的标识符应按 UTF-16 列号精准命中
+        let emoji_line = "话 ＝ “🎉” ＋ 计数";
+        // '话'(1) ' '(1) '＝'(1) ' '(1) '“'(1) '🎉'(2) '”'(1) ' '(1) '＋'(1) ' '(1) -> '计' 在 col 11
+        assert_eq!(word_at_position(emoji_line, 0, 11).as_deref(), Some("计数"));
+
+        let src = "常量 税率 ＝ 0.1\n\
+                   类型 编号 ＝ 整数\n\
+                   结构 盒 ｛ 值：整数 ｝\n\
+                   实现 盒 ｛\n\
+                   \x20\x20\x20\x20函数 翻倍（自身）-》 整数 ｛ 返回 自身。值 × 2 ｝\n\
+                   ｝\n\
+                   流程 测（）-》 整数 ｛\n\
+                   \x20\x20\x20\x20甲 ＝ 盒 ｛ 值：1 ｝\n\
+                   \x20\x20\x20\x20返回 甲。\n\
+                   ｝\n";
+        let comps = compute_completions(src, 8, 10);
+        let labels: Vec<&str> = comps
+            .iter()
+            .filter_map(|c| c["label"].as_str())
+            .collect();
+        assert!(labels.contains(&"值"), "应补全结构字段: {:?}", labels);
+        assert!(labels.contains(&"翻倍"), "应补全实现方法: {:?}", labels);
+
+        let valid_src = "常量 税率 ＝ 0.1\n\
+                         类型 编号 ＝ 整数\n\
+                         结构 盒 ｛ 值：整数 ｝\n\
+                         实现 盒 ｛\n\
+                         \x20\x20\x20\x20函数 翻倍（自身）-》 整数 ｛ 返回 自身。值 × 2 ｝\n\
+                         ｝\n\
+                         流程 测（）-》 整数 ｛\n\
+                         \x20\x20\x20\x20甲 ＝ 盒 ｛ 值：1 ｝\n\
+                         \x20\x20\x20\x20返回 甲。翻倍（）\n\
+                         ｝\n";
+        let uri = "file:///demo.ling";
+        assert!(compute_definition(uri, valid_src, 0, 3).is_some());
+        assert!(compute_definition(uri, valid_src, 1, 3).is_some());
+        assert!(compute_definition(uri, valid_src, 4, 8).is_some());
+        assert!(compute_hover(valid_src, 4, 8).is_some());
     }
 }
 

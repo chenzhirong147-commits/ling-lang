@@ -507,6 +507,8 @@ fn main() {
                 .map(|a| {
                     if let Ok(i) = a.parse::<i64>() {
                         alloc_value(LingVal::Int(i))
+                    } else if let Ok(f) = a.parse::<f64>() {
+                        alloc_value(LingVal::Float(f))
                     } else {
                         alloc_value(LingVal::Str(a))
                     }

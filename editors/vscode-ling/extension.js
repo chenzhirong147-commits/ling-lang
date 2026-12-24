@@ -201,25 +201,36 @@ function parseFlowsFromDocument(doc) {
   const flows = [];
   const text = doc.getText();
   const lines = text.split(/\r?\n/);
-  const flowRe = /^\s*(流程|函数)\s+([\u4e00-\u9fa5_a-zA-Z][\u4e00-\u9fa5_a-zA-Z0-9]*)\s*[（(]([^）)]*)[）)]/;
+  // 仅匹配顶层（非缩进/非 `实现` 块内）的流程/函数，且兼容泛型参数 `《T》`
+  const flowRe = /^(流程|函数)\s+([\u4e00-\u9fa5_a-zA-Z][\u4e00-\u9fa5_a-zA-Z0-9]*)(?:\s*《[^》]*》)?\s*[（(]([^）)]*)[）)]/;
+  let braceDepth = 0;
   for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
-    const m = flowRe.exec(lines[lineIdx]);
-    if (!m) continue;
-    const name = m[2];
-    const rawParams = m[3].trim();
-    const params = [];
-    if (rawParams) {
-      for (const seg of rawParams.split(/[,，]/)) {
-        const s = seg.trim();
-        if (!s) continue;
-        const hasDefault = /[=＝]/.test(s);
-        const colonSplit = s.split(/[:：]/);
-        const pname = (colonSplit[0] || "").trim();
-        const ptype = (colonSplit[1] || "文本").split(/[=＝]/)[0].trim();
-        if (pname) params.push({ name: pname, type: ptype, hasDefault });
+    const rawLine = lines[lineIdx];
+    const codePart = rawLine.replace(/#.*$/, "");
+    if (braceDepth === 0) {
+      const m = flowRe.exec(rawLine);
+      if (m) {
+        const name = m[2];
+        const rawParams = m[3].trim();
+        const params = [];
+        if (rawParams) {
+          for (const seg of rawParams.split(/[,，]/)) {
+            const s = seg.trim();
+            if (!s) continue;
+            const hasDefault = /[=＝]/.test(s);
+            const colonSplit = s.split(/[:：]/);
+            const pname = (colonSplit[0] || "").trim();
+            const ptype = (colonSplit[1] || "文本").split(/[=＝]/)[0].trim();
+            if (pname && pname !== "自身") params.push({ name: pname, type: ptype, hasDefault });
+          }
+        }
+        flows.push({ name, params, line: lineIdx });
       }
     }
-    flows.push({ name, params, line: lineIdx });
+    for (const ch of codePart) {
+      if (ch === "{" || ch === "｛") braceDepth += 1;
+      else if (ch === "}" || ch === "｝") braceDepth = Math.max(0, braceDepth - 1);
+    }
   }
   return flows;
 }

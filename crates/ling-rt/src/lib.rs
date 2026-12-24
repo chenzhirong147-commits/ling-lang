@@ -97,6 +97,67 @@ pub fn call_registered_fn(name: &str, args: &[LingVal]) -> Result<LingVal, Strin
     Ok(ret_val)
 }
 
+/// 按函数名回调已编译的灵语原生函数，同时复用调用方传入的 `self_h` 句柄（保证 `自身.字段 = ...` 原地修改生效）
+fn call_registered_fn_with_self_handle(
+    name: &str,
+    self_h: i64,
+    extra_args: &[LingVal],
+) -> Result<LingVal, String> {
+    let entry = registered_fn_table()
+        .lock()
+        .ok()
+        .and_then(|g| g.get(name).copied())
+        .ok_or_else(|| format!("未找到已注册的灵语回调函数 '{}'", name))?;
+    let (addr, param_count) = entry;
+    let gc_mark = gc_scope_enter();
+    let mut handles: Vec<i64> = Vec::with_capacity(1 + extra_args.len());
+    handles.push(self_h);
+    for a in extra_args {
+        handles.push(alloc_value(a.clone()));
+    }
+    let g = |i: usize| handles.get(i).copied().unwrap_or(0);
+    let ret_h = unsafe {
+        match param_count {
+            0 => {
+                let f: extern "C" fn() -> i64 = std::mem::transmute(addr);
+                f()
+            }
+            1 => {
+                let f: extern "C" fn(i64) -> i64 = std::mem::transmute(addr);
+                f(g(0))
+            }
+            2 => {
+                let f: extern "C" fn(i64, i64) -> i64 = std::mem::transmute(addr);
+                f(g(0), g(1))
+            }
+            3 => {
+                let f: extern "C" fn(i64, i64, i64) -> i64 = std::mem::transmute(addr);
+                f(g(0), g(1), g(2))
+            }
+            4 => {
+                let f: extern "C" fn(i64, i64, i64, i64) -> i64 = std::mem::transmute(addr);
+                f(g(0), g(1), g(2), g(3))
+            }
+            5 => {
+                let f: extern "C" fn(i64, i64, i64, i64, i64) -> i64 = std::mem::transmute(addr);
+                f(g(0), g(1), g(2), g(3), g(4))
+            }
+            6 => {
+                let f: extern "C" fn(i64, i64, i64, i64, i64, i64) -> i64 =
+                    std::mem::transmute(addr);
+                f(g(0), g(1), g(2), g(3), g(4), g(5))
+            }
+            n => {
+                gc_scope_leave(gc_mark);
+                return Err(format!("方法 '{}' 参数过多（{} > 6）", name, n));
+            }
+        }
+    };
+    let ret_val = read_value(ret_h);
+    gc_scope_leave(gc_mark);
+    Ok(ret_val)
+}
+
 #[no_mangle]
 pub extern "C" fn ling_rt_register_fn(
     name_ptr: *const u8,
@@ -1000,16 +1061,15 @@ pub extern "C" fn ling_rt_call_method(
     };
     if let Some(tname) = type_name_opt {
         let mangled = format!("__方法_{}_{}", tname, method);
-        let mut full_args = Vec::with_capacity(1 + extra_args.len());
-        full_args.push(obj.clone());
-        full_args.extend(extra_args.iter().cloned());
-        if let Ok(ret) = call_registered_fn(&mangled, &full_args) {
+        if let Ok(ret) = call_registered_fn_with_self_handle(&mangled, obj_h, &extra_args) {
             return alloc_value(ret);
         }
         // 也支持带命名空间后缀回退（如 `模块.结构`）
         if let Some((_, short)) = tname.rsplit_once('.') {
             let short_mangled = format!("__方法_{}_{}", short, method);
-            if let Ok(ret) = call_registered_fn(&short_mangled, &full_args) {
+            if let Ok(ret) =
+                call_registered_fn_with_self_handle(&short_mangled, obj_h, &extra_args)
+            {
                 return alloc_value(ret);
             }
         }
@@ -1064,7 +1124,10 @@ pub extern "C" fn ling_rt_call_method(
             alloc_value(LingVal::List(ks.into_iter().map(LingVal::Str).collect()))
         }
         (LingVal::Map(m), "所有值") => {
-            alloc_value(LingVal::List(m.into_values().collect()))
+            let mut ks: Vec<&String> = m.keys().collect();
+            ks.sort();
+            let vals: Vec<LingVal> = ks.into_iter().filter_map(|k| m.get(k).cloned()).collect();
+            alloc_value(LingVal::List(vals))
         }
         (other, m) => {
             record_runtime_error(format!(
@@ -1091,7 +1154,7 @@ pub extern "C" fn ling_rt_unary(op_code: i64, src: i64) -> i64 {
     let v = read_value(src);
     let res = match op_code {
         0 => match v {
-            LingVal::Int(i) => LingVal::Int(-i),
+            LingVal::Int(i) => LingVal::Int(i.wrapping_neg()),
             LingVal::Float(f) => LingVal::Float(-f),
             _ => LingVal::Null,
         },
@@ -1454,7 +1517,7 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
                 Some(LingVal::Int(i)) => *i,
                 _ => start,
             };
-            let count = (end - start).clamp(0, 1_000_000) as usize;
+            let count = end.saturating_sub(start).clamp(0, 1_000_000) as usize;
             let items: Vec<LingVal> = (0..count).map(|k| LingVal::Int(start + k as i64)).collect();
             alloc_value(LingVal::List(items))
         }
@@ -1768,6 +1831,33 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
                 }
                 alloc_value(LingVal::Map(out))
             }
+            (Some(LingVal::Struct { fields: a, .. }), Some(LingVal::Map(b))) => {
+                let mut out = a.clone();
+                for (k, v) in b {
+                    out.insert(k.clone(), v.clone());
+                }
+                alloc_value(LingVal::Map(out))
+            }
+            (Some(LingVal::Map(a)), Some(LingVal::Struct { fields: b, .. })) => {
+                let mut out = a.clone();
+                for (k, v) in b {
+                    out.insert(k.clone(), v.clone());
+                }
+                alloc_value(LingVal::Map(out))
+            }
+            (
+                Some(LingVal::Struct { name, fields: a }),
+                Some(LingVal::Struct { fields: b, .. }),
+            ) => {
+                let mut out = a.clone();
+                for (k, v) in b {
+                    out.insert(k.clone(), v.clone());
+                }
+                alloc_value(LingVal::Struct {
+                    name: name.clone(),
+                    fields: out,
+                })
+            }
             _ => 0,
         },
         // ---- v0.4 标准库：数学、随机与系统 ----
@@ -1792,7 +1882,7 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
             _ => 0,
         },
         "绝对值" => match args.first() {
-            Some(LingVal::Int(i)) => alloc_value(LingVal::Int(i.abs())),
+            Some(LingVal::Int(i)) => alloc_value(LingVal::Int(i.wrapping_abs())),
             Some(LingVal::Float(f)) => alloc_value(LingVal::Float(f.abs())),
             _ => 0,
         },
@@ -1805,8 +1895,9 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
             let r = next_rand_u64();
             if let (Some(LingVal::Int(lo)), Some(LingVal::Int(hi))) = (args.first(), args.get(1)) {
                 if hi >= lo {
-                    let span = (hi - lo) as u64 + 1;
-                    alloc_value(LingVal::Int(lo + (r % span) as i64))
+                    let span = (*hi as i128 - *lo as i128 + 1) as u128;
+                    let offset = (r as u128) % span;
+                    alloc_value(LingVal::Int((*lo as i128 + offset as i128) as i64))
                 } else {
                     alloc_value(LingVal::Int(*lo))
                 }
@@ -2109,7 +2200,18 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
             alloc_value(out)
         }
         "清状态" => {
-            APP_STATE_KV.with(|cell| cell.borrow_mut().clear());
+            let key_opt = args.first().and_then(|v| match v {
+                LingVal::Null => None,
+                other => Some(other.to_display_string()),
+            });
+            APP_STATE_KV.with(|cell| {
+                let mut map = cell.borrow_mut();
+                if let Some(k) = key_opt {
+                    map.remove(&k);
+                } else {
+                    map.clear();
+                }
+            });
             alloc_value(LingVal::Bool(true))
         }
         // ==================== 增强桌面 GUI 控件与异步执行（v0.6） ====================
@@ -4389,7 +4491,7 @@ pub extern "C" fn ling_rt_aot_run(
             }
             "--help" | "-h" => {
                 println!(
-                    "灵语（Ling）v0.2 AOT 原生可执行程序\n\
+                    "灵语（Ling）v0.7.0 AOT 原生可执行程序\n\
                      用法: <程序名> [--mock] [--trace] [--stream] [--cache] [--arg <值> | <位置参数>...]"
                 );
                 return 0;
@@ -4430,7 +4532,7 @@ pub extern "C" fn ling_rt_aot_run(
     }
 
     println!("================================================");
-    println!("  灵语（Ling）v0.2 原生程序  |  入口: {}", entry_name);
+    println!("  灵语（Ling）v0.7.0 原生程序  |  入口: {}", entry_name);
     println!("  提示: 输入参数后按回车运行，输入 q 或 退出 关闭");
     println!("================================================");
 
@@ -4493,6 +4595,8 @@ fn invoke_aot_once(entry_fn: *const u8, param_count: i64, cli_args: &[String]) -
         .map(|a| {
             if let Ok(n) = a.parse::<i64>() {
                 alloc_value(LingVal::Int(n))
+            } else if let Ok(f) = a.parse::<f64>() {
+                alloc_value(LingVal::Float(f))
             } else {
                 alloc_value(LingVal::Str(a.clone()))
             }

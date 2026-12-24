@@ -237,7 +237,12 @@ fn build_bundle(
     let flows: Vec<FlowInfo> = mir
         .functions
         .iter()
-        .filter(|f| !f.name.starts_with("__test_") && !f.name.starts_with("__par_body_") && !f.name.starts_with("__closure_"))
+        .filter(|f| {
+            !f.name.starts_with("__test_")
+                && !f.name.starts_with("__par_body_")
+                && !f.name.starts_with("__closure_")
+                && !f.name.starts_with("__方法_")
+        })
         .map(|f| FlowInfo {
             name: f.name.clone(),
             params: f.params.clone(),

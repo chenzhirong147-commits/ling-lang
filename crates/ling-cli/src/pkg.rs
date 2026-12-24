@@ -18,6 +18,39 @@ pub struct LingLock {
     pub packages: BTreeMap<String, LockedPackage>,
 }
 
+fn strip_lock_comment(line: &str) -> &str {
+    let mut in_double = false;
+    let mut in_single = false;
+    for (idx, ch) in line.char_indices() {
+        match ch {
+            '"' if !in_single => in_double = !in_double,
+            '\'' if !in_double => in_single = !in_single,
+            '#' if !in_double && !in_single => return &line[..idx],
+            _ => {}
+        }
+    }
+    line
+}
+
+fn validate_pkg_name(name: &str) -> Result<(), String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty()
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+        || trimmed.contains('\0')
+        || trimmed.contains(':')
+    {
+        return Err(format!(
+            "非法包名 '{}'：包名不能包含路径分隔符、'..' 或 ':'",
+            name
+        ));
+    }
+    Ok(())
+}
+
 impl LingLock {
     pub fn load(path: &Path) -> Self {
         let Ok(raw) = fs::read_to_string(path) else {
@@ -51,7 +84,7 @@ impl LingLock {
         };
 
         for line in raw.lines() {
-            let trimmed = line.split('#').next().unwrap_or("").trim();
+            let trimmed = strip_lock_comment(line).trim();
             if trimmed.is_empty() {
                 continue;
             }
@@ -93,9 +126,7 @@ impl LingLock {
 
 /// 添加纯 .ling 依赖包：`ling add <包名> <路径|Git仓库|URL> [--rev <分支/标签>]`
 pub fn cmd_add(project_dir: &Path, name: &str, source_arg: &str, rev: Option<&str>) -> Result<(), String> {
-    if name.trim().is_empty() {
-        return Err("包名不能为空，用法: ling add <包名> <本地路径|Git地址|URL>".into());
-    }
+    validate_pkg_name(name)?;
     let manifest_path = project_dir.join("ling.toml");
     let mut manifest = LingManifest::load_from_path(&manifest_path).unwrap_or_else(|| {
         let mut m = LingManifest::default();
@@ -178,6 +209,7 @@ pub fn cmd_install(project_dir: &Path) -> Result<(), String> {
 
 /// 移除依赖：`ling remove <包名>`
 pub fn cmd_remove(project_dir: &Path, name: &str) -> Result<(), String> {
+    validate_pkg_name(name)?;
     let manifest_path = project_dir.join("ling.toml");
     let mut manifest = LingManifest::load_from_path(&manifest_path)
         .ok_or_else(|| format!("未找到 '{}'", manifest_path.display()))?;
@@ -223,14 +255,19 @@ pub fn cmd_list(project_dir: &Path) -> Result<(), String> {
 }
 
 fn install_one(project_dir: &Path, name: &str, spec: &DepSpec) -> Result<LockedPackage, String> {
-    let pkg_dir = project_dir.join(".ling_packages").join(name);
-    if pkg_dir.exists() {
-        let _ = fs::remove_dir_all(&pkg_dir);
+    validate_pkg_name(name)?;
+    let packages_root = project_dir.join(".ling_packages");
+    fs::create_dir_all(&packages_root)
+        .map_err(|e| format!("创建依赖目录 '{}' 失败: {}", packages_root.display(), e))?;
+    let pkg_dir = packages_root.join(name);
+    let staging_dir = packages_root.join(format!(".{}.tmp_install", name));
+    if staging_dir.exists() {
+        let _ = fs::remove_dir_all(&staging_dir);
     }
-    fs::create_dir_all(&pkg_dir)
-        .map_err(|e| format!("创建依赖目录 '{}' 失败: {}", pkg_dir.display(), e))?;
+    fs::create_dir_all(&staging_dir)
+        .map_err(|e| format!("创建暂存目录 '{}' 失败: {}", staging_dir.display(), e))?;
 
-    let source_desc = match spec {
+    let install_res: Result<String, String> = match spec {
         DepSpec::Path(raw_path) => {
             let src = if Path::new(raw_path).is_absolute() {
                 PathBuf::from(raw_path)
@@ -238,17 +275,16 @@ fn install_one(project_dir: &Path, name: &str, spec: &DepSpec) -> Result<LockedP
                 project_dir.join(raw_path)
             };
             if !src.exists() {
-                return Err(format!("本地依赖路径不存在: {}", src.display()));
-            }
-            if src.is_file() {
-                let target_file = pkg_dir.join("lib.ling");
-                fs::copy(&src, &target_file).map_err(|e| {
-                    format!("复制单文件依赖 '{}' 失败: {}", src.display(), e)
-                })?;
+                Err(format!("本地依赖路径不存在: {}", src.display()))
+            } else if src.is_file() {
+                let target_file = staging_dir.join("lib.ling");
+                fs::copy(&src, &target_file)
+                    .map(|_| format!("path:{}", raw_path.replace('\\', "/")))
+                    .map_err(|e| format!("复制单文件依赖 '{}' 失败: {}", src.display(), e))
             } else {
-                copy_dir_filtered(&src, &pkg_dir)?;
+                copy_dir_filtered(&src, &staging_dir)
+                    .map(|_| format!("path:{}", raw_path.replace('\\', "/")))
             }
-            format!("path:{}", raw_path.replace('\\', "/"))
         }
         DepSpec::Git { url, rev } => {
             let mut cmd = Command::new("git");
@@ -256,37 +292,52 @@ fn install_one(project_dir: &Path, name: &str, spec: &DepSpec) -> Result<LockedP
             if let Some(r) = rev {
                 cmd.arg("--branch").arg(r);
             }
-            cmd.arg(url).arg(&pkg_dir);
-            let output = cmd
-                .output()
-                .map_err(|e| format!("执行 git clone 失败（请确认已安装 git）: {}", e))?;
-            if !output.status.success() {
-                return Err(format!(
+            cmd.arg(url).arg(&staging_dir);
+            match cmd.output() {
+                Ok(output) if output.status.success() => {
+                    let _ = fs::remove_dir_all(staging_dir.join(".git"));
+                    Ok(match rev {
+                        Some(r) => format!("git:{}#{}", url, r),
+                        None => format!("git:{}", url),
+                    })
+                }
+                Ok(output) => Err(format!(
                     "拉取 Git 依赖 '{}' 失败:\n{}",
                     url,
                     String::from_utf8_lossy(&output.stderr)
-                ));
-            }
-            // 删除 .git 目录避免嵌套仓库干扰
-            let _ = fs::remove_dir_all(pkg_dir.join(".git"));
-            match rev {
-                Some(r) => format!("git:{}#{}", url, r),
-                None => format!("git:{}", url),
+                )),
+                Err(e) => Err(format!("执行 git clone 失败（请确认已安装 git）: {}", e)),
             }
         }
         DepSpec::Url(url) => {
-            let target_file = pkg_dir.join("lib.ling");
-            let status = Command::new("curl")
+            let target_file = staging_dir.join("lib.ling");
+            let ok = Command::new("curl")
                 .args(["-fsSL", url, "-o"])
                 .arg(&target_file)
-                .status();
-            let ok = status.map(|s| s.success()).unwrap_or(false);
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
             if !ok {
-                return Err(format!("下载远程 .ling 依赖 '{}' 失败（需要 curl）", url));
+                Err(format!("下载远程 .ling 依赖 '{}' 失败（需要 curl）", url))
+            } else {
+                Ok(format!("url:{}", url))
             }
-            format!("url:{}", url)
         }
     };
+
+    let source_desc = match install_res {
+        Ok(desc) => desc,
+        Err(e) => {
+            let _ = fs::remove_dir_all(&staging_dir);
+            return Err(e);
+        }
+    };
+
+    if pkg_dir.exists() {
+        let _ = fs::remove_dir_all(&pkg_dir);
+    }
+    fs::rename(&staging_dir, &pkg_dir)
+        .map_err(|e| format!("提交依赖目录 '{}' 失败: {}", pkg_dir.display(), e))?;
 
     let (checksum, files) = hash_package_dir(&pkg_dir)?;
     Ok(LockedPackage {
@@ -404,5 +455,32 @@ mod tests {
         cmd_remove(&app_dir, "几何包").unwrap();
         assert!(!app_dir.join(".ling_packages").join("几何包").exists());
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_pkg_lock_preserves_hash_inside_quotes_and_rejects_traversal() {
+        assert!(validate_pkg_name("../evil").is_err());
+        assert!(validate_pkg_name("a/b").is_err());
+        assert!(validate_pkg_name("a\\b").is_err());
+        assert!(validate_pkg_name("合法包_1").is_ok());
+
+        let tmp = std::env::temp_dir().join("ling_lock_hash_test.lock");
+        let mut lock = LingLock::default();
+        lock.packages.insert(
+            "网络包".into(),
+            LockedPackage {
+                name: "网络包".into(),
+                source: "git:https://example.com/repo.git#v1.2.3".into(),
+                checksum: "fnv1a:0123456789abcdef".into(),
+                files: 3,
+            },
+        );
+        lock.save(&tmp).unwrap();
+        let reloaded = LingLock::load(&tmp);
+        let _ = fs::remove_file(&tmp);
+        assert_eq!(
+            reloaded.packages["网络包"].source,
+            "git:https://example.com/repo.git#v1.2.3"
+        );
     }
 }

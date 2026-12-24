@@ -722,6 +722,7 @@ impl Parser {
                 | TokenKind::KwTask
                 | TokenKind::KwFlow
                 | TokenKind::KwTest => break,
+                TokenKind::Ident(ref s) if s == "实现" => break,
                 _ => {
                     self.advance();
                 }

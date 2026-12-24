@@ -561,7 +561,7 @@ impl<'a> Lexer<'a> {
             if ch == '\n' {
                 self.diagnostics.push(Diagnostic::error(
                     "E0004",
-                    "单行字符串中不能直接换行，多行文本请使用 《《...》》 或 \"\"\"...\"\"\"",
+                    "单行字符串中不能直接换行，多行文本请使用 《《...》》 或 『...』",
                     Span::new(start, self.pos),
                 ));
                 return None;

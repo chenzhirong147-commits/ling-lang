@@ -117,7 +117,7 @@ pub fn channel_send(ch_id: i64, val: LingVal) -> bool {
     }
 }
 
-/// 从通道阻塞接收下一个消息（若通道已关闭且为空则返回 LingVal::Null）
+/// 从通道阻塞接收下一个消息（若通道已关闭且为空则返回 LingVal::Null，并回收通道表条目）
 pub fn channel_recv(ch_id: i64) -> LingVal {
     let rx_arc = channels_table()
         .lock()
@@ -129,10 +129,21 @@ pub fn channel_recv(ch_id: i64) -> LingVal {
     let Ok(rx) = rx_arc.lock() else {
         return LingVal::Null;
     };
-    rx.recv().unwrap_or(LingVal::Null)
+    match rx.recv() {
+        Ok(v) => v,
+        Err(_) => {
+            drop(rx);
+            if let Ok(mut guard) = channels_table().lock() {
+                if guard.get(&ch_id).is_some_and(|e| e.sender.is_none()) {
+                    guard.remove(&ch_id);
+                }
+            }
+            LingVal::Null
+        }
+    }
 }
 
-/// 非阻塞尝试从通道接收消息（空或关闭时立即返回 LingVal::Null）
+/// 非阻塞尝试从通道接收消息（空或关闭时立即返回 LingVal::Null；已断开时回收通道表条目）
 pub fn channel_try_recv(ch_id: i64) -> LingVal {
     let rx_arc = channels_table()
         .lock()
@@ -146,7 +157,16 @@ pub fn channel_try_recv(ch_id: i64) -> LingVal {
     };
     match rx.try_recv() {
         Ok(v) => v,
-        Err(TryRecvError::Empty) | Err(TryRecvError::Disconnected) => LingVal::Null,
+        Err(TryRecvError::Empty) => LingVal::Null,
+        Err(TryRecvError::Disconnected) => {
+            drop(rx);
+            if let Ok(mut guard) = channels_table().lock() {
+                if guard.get(&ch_id).is_some_and(|e| e.sender.is_none()) {
+                    guard.remove(&ch_id);
+                }
+            }
+            LingVal::Null
+        }
     }
 }
 

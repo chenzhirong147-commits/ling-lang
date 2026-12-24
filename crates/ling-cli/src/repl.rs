@@ -179,7 +179,7 @@ pub fn run_repl(mock: bool, trace: bool, cache: bool) {
 fn is_top_decl_start(code: &str) -> bool {
     let prefixes = [
         "引入 ", "模型 ", "策略 ", "结构 ", "类型 ", "常量 ", "工具 ", "任务 ", "流程 ", "函数 ",
-        "测试 ", "结构｛",
+        "实现 ", "测试 ", "结构｛",
     ];
     prefixes.iter().any(|p| code.starts_with(p))
 }
@@ -348,5 +348,69 @@ mod tests {
             .unwrap();
         let r2 = s.eval_input("翻倍（x）").unwrap().unwrap();
         assert_eq!(r2, LingVal::Int(30));
+    }
+
+    #[test]
+    fn test_runtime_method_mutation_default_args_state_try_break_and_merge() {
+        let mut s = ReplSession::new(RuntimeConfig {
+            mock_mode: true,
+            ..Default::default()
+        });
+        s.eval_input("结构 计数 ｛ 值：整数 ｝").unwrap();
+        s.eval_input(
+            "实现 计数 ｛\n\
+             函数 增加（自身，步：整数 ＝ 1）-》 整数 ｛\n\
+             自身。值 ＝ 自身。值 ＋ 步\n\
+             返回 自身。值\n\
+             ｝\n\
+             ｝",
+        )
+        .unwrap();
+        s.eval_input(
+            "函数 测原地变更（）-》 整数【】 ｛\n\
+             器 ＝ 计数 ｛ 值：10 ｝\n\
+             甲 ＝ 器。增加（5）\n\
+             乙 ＝ 器。增加（）\n\
+             丙 ＝ 器。增加（步＝4）\n\
+             返回 【甲，乙，丙，器。值】\n\
+             ｝",
+        )
+        .unwrap();
+        assert_eq!(
+            s.eval_input("测原地变更（）").unwrap(),
+            Some(LingVal::List(vec![
+                LingVal::Int(15),
+                LingVal::Int(16),
+                LingVal::Int(20),
+                LingVal::Int(20),
+            ]))
+        );
+
+        // 清状态按单键删除，不清空其他键
+        s.eval_input("设状态（“甲”，1）").unwrap();
+        s.eval_input("设状态（“乙”，2）").unwrap();
+        s.eval_input("清状态（“甲”）").unwrap();
+        assert_eq!(s.eval_input("取状态（“甲”）").unwrap(), Some(LingVal::Null));
+        assert_eq!(s.eval_input("取状态（“乙”）").unwrap(), Some(LingVal::Int(2)));
+        s.eval_input("清状态（）").unwrap();
+
+        // 尝试块内 跳出 不得泄漏 try_depth
+        s.eval_input(
+            "函数 测跳出（）-》 整数 ｛\n\
+             遍历 位 在 0。。3 ｛\n\
+             尝试 ｛ 跳出 ｝ 捕获 错 ｛｝\n\
+             ｝\n\
+             尝试 ｛ 抛出 “炸” ｝ 捕获 错 ｛ 返回 1 ｝\n\
+             返回 0\n\
+             ｝",
+        )
+        .unwrap();
+        assert_eq!(s.eval_input("测跳出（）").unwrap(), Some(LingVal::Int(1)));
+
+        // 合并 支持 Struct + Map（数据表重载后更新记录）
+        let merged = s
+            .eval_input("合并（计数 ｛ 值：1 ｝，映射 ｛ “值”：99 ｝）【“值”】")
+            .unwrap();
+        assert_eq!(merged, Some(LingVal::Int(99)));
     }
 }
