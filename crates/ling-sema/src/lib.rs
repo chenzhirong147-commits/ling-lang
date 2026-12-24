@@ -629,11 +629,21 @@ fn check_stmts(
                     info,
                     diags,
                 );
+                // 将 try 与 catch 共同定义（或唯一未提前退出的分支定义）的变量合并回外层作用域
+                merge_branch_envs(
+                    env,
+                    &[
+                        (&try_env, stmts_always_exit(try_body)),
+                        (&catch_env, stmts_always_exit(catch_body)),
+                    ],
+                    Some(err_var.as_str()),
+                );
             }
             Stmt::Match { target, arms, span } => {
                 let tgt_ty = infer_expr(target, env, info, diags);
                 let mut has_default = false;
                 let mut covered_lits = HashSet::new();
+                let mut arm_results: Vec<(HashMap<String, InferredTy>, bool)> = Vec::new();
                 for arm in arms {
                     match &arm.pattern {
                         None => has_default = true,
@@ -655,8 +665,10 @@ fn check_stmts(
                         info,
                         diags,
                     );
+                    arm_results.push((arm_env, stmts_always_exit(&arm.body)));
                 }
                 // 枚举穷尽性检查：若匹配的是字面量枚举且没有 `默认` 分支，检查是否漏掉枚举项
+                let mut is_exhaustive = has_default;
                 if !has_default {
                     if let InferredTy::Enum(opts) = tgt_ty {
                         let missing: Vec<&String> =
@@ -673,8 +685,15 @@ fn check_stmts(
                                 )
                                 .with_hint("请补全上述枚举分支，或添加 `默认：｛ ... ｝` 兜底分支"),
                             );
+                        } else {
+                            is_exhaustive = true;
                         }
                     }
+                }
+                if is_exhaustive && !arm_results.is_empty() {
+                    let refs: Vec<(&HashMap<String, InferredTy>, bool)> =
+                        arm_results.iter().map(|(e, ex)| (e, *ex)).collect();
+                    merge_branch_envs(env, &refs, None);
                 }
             }
             Stmt::If {
@@ -707,6 +726,14 @@ fn check_stmts(
                         info,
                         diags,
                     );
+                    merge_branch_envs(
+                        env,
+                        &[
+                            (&then_env, stmts_always_exit(then_body)),
+                            (&else_env, stmts_always_exit(eb)),
+                        ],
+                        None,
+                    );
                 }
             }
             Stmt::SemanticIf {
@@ -738,6 +765,14 @@ fn check_stmts(
                         loop_depth,
                         info,
                         diags,
+                    );
+                    merge_branch_envs(
+                        env,
+                        &[
+                            (&then_env, stmts_always_exit(then_body)),
+                            (&else_env, stmts_always_exit(eb)),
+                        ],
+                        None,
                     );
                 }
             }
@@ -840,6 +875,68 @@ fn check_stmts(
             Stmt::Expr { expr, .. } => {
                 infer_expr(expr, env, info, diags);
             }
+        }
+    }
+}
+
+fn stmts_always_exit(stmts: &[Stmt]) -> bool {
+    for st in stmts {
+        match st {
+            Stmt::Return { .. } | Stmt::Throw { .. } | Stmt::Break { .. } | Stmt::Continue { .. } => {
+                return true;
+            }
+            Stmt::If {
+                then_body,
+                else_body: Some(eb),
+                ..
+            }
+            | Stmt::SemanticIf {
+                then_body,
+                else_body: Some(eb),
+                ..
+            } => {
+                if stmts_always_exit(then_body) && stmts_always_exit(eb) {
+                    return true;
+                }
+            }
+            Stmt::Match { arms, .. } => {
+                let has_default = arms.iter().any(|a| a.pattern.is_none());
+                if has_default && arms.iter().all(|a| stmts_always_exit(&a.body)) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// 将所有“可继续向下执行”的分支中共同赋值的变量合并回外层作用域
+fn merge_branch_envs(
+    base: &mut HashMap<String, InferredTy>,
+    branches: &[(&HashMap<String, InferredTy>, bool)],
+    exclude_name: Option<&str>,
+) {
+    let live: Vec<&HashMap<String, InferredTy>> = branches
+        .iter()
+        .filter(|(_, exits)| !*exits)
+        .map(|(env, _)| *env)
+        .collect();
+    if live.is_empty() {
+        return;
+    }
+    let first = live[0];
+    for (name, first_ty) in first {
+        if base.contains_key(name) || exclude_name == Some(name.as_str()) {
+            continue;
+        }
+        if live[1..].iter().all(|e| e.contains_key(name)) {
+            let merged_ty = if live[1..].iter().all(|e| e.get(name) == Some(first_ty)) {
+                first_ty.clone()
+            } else {
+                InferredTy::Unknown
+            };
+            base.insert(name.clone(), merged_ty);
         }
     }
 }

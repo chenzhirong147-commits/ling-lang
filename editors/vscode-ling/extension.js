@@ -1,7 +1,8 @@
 // 零外部依赖的轻量 VS Code LSP 客户端，直连本机 `ling lsp`
 const vscode = require("vscode");
-const { spawn } = require("child_process");
+const { spawn, execFileSync } = require("child_process");
 const fs = require("fs");
+const os = require("os");
 const path = require("path");
 
 function resolveLingExecutable(configured) {
@@ -390,6 +391,57 @@ function activate(context) {
           : undefined;
       const term = getOrCreateTerminal(cwd);
       term.sendText(buildTerminalCommand(execPath, ["repl"]));
+    }),
+    vscode.commands.registerCommand("ling.formatFile", async () => {
+      await vscode.commands.executeCommand("editor.action.formatDocument");
+    }),
+    vscode.languages.registerDocumentFormattingEditProvider("ling", {
+      async provideDocumentFormattingEdits(doc) {
+        // 先把最新编辑内容同步给 LSP，保证未保存的修改也能即时格式化
+        if (client && client.ready) {
+          client.didChange(doc);
+          const edits = await client.request("textDocument/formatting", {
+            textDocument: { uri: doc.uri.toString() },
+            options: { tabSize: 4, insertSpaces: true },
+          });
+          if (Array.isArray(edits)) {
+            return edits.map((e) => {
+              const range = new vscode.Range(
+                e.range.start.line,
+                e.range.start.character,
+                e.range.end.line,
+                e.range.end.character
+              );
+              return vscode.TextEdit.replace(range, e.newText);
+            });
+          }
+        }
+        // LSP 未就绪时自动回退调用本机 `ling fmt`
+        try {
+          const tmpFile = path.join(
+            os.tmpdir(),
+            `ling_fmt_${process.pid}_${Date.now()}.ling`
+          );
+          fs.writeFileSync(tmpFile, doc.getText(), "utf8");
+          try {
+            const formatted = execFileSync(execPath, ["fmt", tmpFile], {
+              encoding: "utf8",
+              windowsHide: true,
+            });
+            if (formatted && formatted !== doc.getText()) {
+              const lastLine = Math.max(0, doc.lineCount - 1);
+              const lastCol = doc.lineAt(lastLine).text.length;
+              const fullRange = new vscode.Range(0, 0, lastLine, lastCol);
+              return [vscode.TextEdit.replace(fullRange, formatted)];
+            }
+          } finally {
+            try {
+              fs.unlinkSync(tmpFile);
+            } catch {}
+          }
+        } catch {}
+        return [];
+      },
     }),
     vscode.languages.registerHoverProvider("ling", {
       async provideHover(doc, pos) {

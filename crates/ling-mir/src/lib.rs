@@ -513,6 +513,7 @@ struct FuncBuilder<'a> {
     cur_bb: BlockId,
     terminated: bool,
     loop_stack: Vec<LoopTargets>,
+    try_stack: Vec<BlockId>,
     sema: &'a SemaInfo,
     extra_funcs: &'a mut Vec<MirFunc>,
     par_counter: &'a mut usize,
@@ -546,6 +547,7 @@ impl<'a> FuncBuilder<'a> {
             cur_bb: 0,
             terminated: false,
             loop_stack: Vec::new(),
+            try_stack: Vec::new(),
             sema,
             extra_funcs,
             par_counter,
@@ -648,6 +650,10 @@ impl<'a> FuncBuilder<'a> {
                 Stmt::Throw { value, .. } => {
                     let v = self.lower_expr(value);
                     self.emit(MirInst::Throw { value: v });
+                    // 若处于 `尝试` 块内，立即中止当前 try 块并跳到异常检查/捕获块
+                    if let Some(&check_bb) = self.try_stack.last() {
+                        self.terminate(Terminator::Jump { target: check_bb });
+                    }
                 }
                 Stmt::TryCatch {
                     try_body,
@@ -655,40 +661,48 @@ impl<'a> FuncBuilder<'a> {
                     catch_body,
                     ..
                 } => {
-                    self.emit(MirInst::TryEnter);
-                    self.lower_stmts(try_body);
-                    if !self.terminated {
-                        let err_reg = self.alloc_reg();
-                        self.emit(MirInst::TryTakeErr { dst: err_reg });
-                        self.emit(MirInst::TryExit);
-                        let catch_bb = self.new_block();
-                        let merge_bb = self.new_block();
-                        self.terminate(Terminator::Branch {
-                            cond: err_reg,
-                            then_bb: catch_bb,
-                            else_bb: merge_bb,
-                        });
+                    let check_bb = self.new_block();
+                    let catch_bb = self.new_block();
+                    let merge_bb = self.new_block();
 
-                        self.switch_to(catch_bb);
-                        let err_slot = if let Some(&existing) = self.vars.get(err_var) {
-                            existing
-                        } else {
-                            let r = self.alloc_reg();
-                            self.vars.insert(err_var.clone(), r);
-                            r
-                        };
-                        self.emit(MirInst::Copy {
-                            dst: err_slot,
-                            src: err_reg,
-                        });
-                        self.lower_stmts(catch_body);
-                        if !self.terminated {
-                            self.terminate(Terminator::Jump { target: merge_bb });
-                        }
-                        self.switch_to(merge_bb);
-                    } else {
-                        self.emit(MirInst::TryExit);
+                    self.emit(MirInst::TryEnter);
+                    self.try_stack.push(check_bb);
+                    self.lower_stmts(try_body);
+                    self.try_stack.pop();
+                    if !self.terminated {
+                        self.terminate(Terminator::Jump { target: check_bb });
                     }
+
+                    // 统一异常检查块：取出错误并退出 try 深度
+                    self.switch_to(check_bb);
+                    let err_reg = self.alloc_reg();
+                    self.emit(MirInst::TryTakeErr { dst: err_reg });
+                    self.emit(MirInst::TryExit);
+                    self.terminate(Terminator::Branch {
+                        cond: err_reg,
+                        then_bb: catch_bb,
+                        else_bb: merge_bb,
+                    });
+
+                    // 捕获分支
+                    self.switch_to(catch_bb);
+                    let err_slot = if let Some(&existing) = self.vars.get(err_var) {
+                        existing
+                    } else {
+                        let r = self.alloc_reg();
+                        self.vars.insert(err_var.clone(), r);
+                        r
+                    };
+                    self.emit(MirInst::Copy {
+                        dst: err_slot,
+                        src: err_reg,
+                    });
+                    self.lower_stmts(catch_body);
+                    if !self.terminated {
+                        self.terminate(Terminator::Jump { target: merge_bb });
+                    }
+
+                    self.switch_to(merge_bb);
                 }
                 Stmt::Match { target, arms, .. } => {
                     let tgt_reg = self.lower_expr(target);
@@ -1096,6 +1110,10 @@ impl<'a> FuncBuilder<'a> {
                             r
                         }
                     };
+                    // 若在 `尝试` 块内提前返回，退出所有未闭合的 try 深度，防止运行时 try_depth 泄漏
+                    for _ in 0..self.try_stack.len() {
+                        self.emit(MirInst::TryExit);
+                    }
                     self.terminate(Terminator::Return { value: v });
                 }
                 Stmt::Expr { expr, .. } => {
@@ -1226,18 +1244,116 @@ impl<'a> FuncBuilder<'a> {
                 self.emit(MirInst::Unary { dst, op: *op, src });
                 dst
             }
-            ExprKind::Binary { op, left, right } => {
-                let l = self.lower_expr(left);
-                let r = self.lower_expr(right);
-                let dst = self.alloc_reg();
-                self.emit(MirInst::Binary {
-                    dst,
-                    op: *op,
-                    left: l,
-                    right: r,
-                });
-                dst
-            }
+            ExprKind::Binary { op, left, right } => match op {
+                // 真短路求值：`假 ＆＆ 右` 不求值右侧；`真 、、 右` 不求值右侧；`非无 ？？ 右` 不求值右侧
+                BinOp::And => {
+                    let l = self.lower_expr(left);
+                    let res = self.alloc_reg();
+                    self.emit(MirInst::ConstBool {
+                        dst: res,
+                        value: false,
+                    });
+                    let rhs_bb = self.new_block();
+                    let merge_bb = self.new_block();
+                    self.terminate(Terminator::Branch {
+                        cond: l,
+                        then_bb: rhs_bb,
+                        else_bb: merge_bb,
+                    });
+                    self.switch_to(rhs_bb);
+                    let r = self.lower_expr(right);
+                    let both = self.alloc_reg();
+                    self.emit(MirInst::Binary {
+                        dst: both,
+                        op: BinOp::And,
+                        left: l,
+                        right: r,
+                    });
+                    self.emit(MirInst::Copy {
+                        dst: res,
+                        src: both,
+                    });
+                    if !self.terminated {
+                        self.terminate(Terminator::Jump { target: merge_bb });
+                    }
+                    self.switch_to(merge_bb);
+                    res
+                }
+                BinOp::Or => {
+                    let l = self.lower_expr(left);
+                    let res = self.alloc_reg();
+                    self.emit(MirInst::ConstBool {
+                        dst: res,
+                        value: true,
+                    });
+                    let rhs_bb = self.new_block();
+                    let merge_bb = self.new_block();
+                    self.terminate(Terminator::Branch {
+                        cond: l,
+                        then_bb: merge_bb,
+                        else_bb: rhs_bb,
+                    });
+                    self.switch_to(rhs_bb);
+                    let r = self.lower_expr(right);
+                    let either = self.alloc_reg();
+                    self.emit(MirInst::Binary {
+                        dst: either,
+                        op: BinOp::Or,
+                        left: l,
+                        right: r,
+                    });
+                    self.emit(MirInst::Copy {
+                        dst: res,
+                        src: either,
+                    });
+                    if !self.terminated {
+                        self.terminate(Terminator::Jump { target: merge_bb });
+                    }
+                    self.switch_to(merge_bb);
+                    res
+                }
+                BinOp::Coalesce => {
+                    let l = self.lower_expr(left);
+                    let res = self.alloc_reg();
+                    self.emit(MirInst::Copy { dst: res, src: l });
+                    let null_r = self.alloc_reg();
+                    self.emit(MirInst::ConstNull { dst: null_r });
+                    let is_null = self.alloc_reg();
+                    self.emit(MirInst::Binary {
+                        dst: is_null,
+                        op: BinOp::Eq,
+                        left: l,
+                        right: null_r,
+                    });
+                    let rhs_bb = self.new_block();
+                    let merge_bb = self.new_block();
+                    self.terminate(Terminator::Branch {
+                        cond: is_null,
+                        then_bb: rhs_bb,
+                        else_bb: merge_bb,
+                    });
+                    self.switch_to(rhs_bb);
+                    let r = self.lower_expr(right);
+                    self.emit(MirInst::Copy { dst: res, src: r });
+                    if !self.terminated {
+                        self.terminate(Terminator::Jump { target: merge_bb });
+                    }
+                    self.switch_to(merge_bb);
+                    res
+                }
+                _ => {
+                    let l = self.lower_expr(left);
+                    let r = self.lower_expr(right);
+                    let dst = self.alloc_reg();
+                    self.emit(MirInst::Binary {
+                        dst,
+                        op: *op,
+                        left: l,
+                        right: r,
+                    });
+                    dst
+                }
+            },
             ExprKind::Call {
                 callee,
                 args,
@@ -1395,37 +1511,49 @@ impl<'a> FuncBuilder<'a> {
                 .filter(|s| !s.is_empty())
                 .collect();
 
-            if let Some(&first_var) = segments.first() {
-                if let Some(&base_reg) = self.vars.get(first_var) {
-                    any_interp = true;
-                    if start > 0 {
-                        let pre = self.alloc_reg();
-                        self.emit(MirInst::ConstStr {
-                            dst: pre,
-                            value: rest[..start].to_string(),
-                        });
-                        parts.push(pre);
-                    }
-                    let mut cur_reg = base_reg;
-                    for &field in &segments[1..] {
-                        let next_reg = self.alloc_reg();
-                        self.emit(MirInst::FieldGet {
-                            dst: next_reg,
-                            object: cur_reg,
-                            field: field.to_string(),
-                        });
-                        cur_reg = next_reg;
-                    }
-                    let str_reg = self.alloc_reg();
-                    self.emit(MirInst::CallBuiltin {
-                        dst: str_reg,
-                        name: "转文本".into(),
-                        args: vec![cur_reg],
-                    });
-                    parts.push(str_reg);
-                    rest = &after_open[end_rel + close.len()..];
-                    continue;
+            // 优先支持命名空间常量插值 `【【模块。常量】】` 或 `【【模块。常量。字段】】`
+            let resolved_root: Option<(Reg, usize)> = if segments.len() >= 2 {
+                let qual = format!("{}.{}", segments[0], segments[1]);
+                if let Some(&r) = self.vars.get(&qual) {
+                    Some((r, 2))
+                } else {
+                    self.vars.get(segments[0]).copied().map(|r| (r, 1))
                 }
+            } else {
+                segments
+                    .first()
+                    .and_then(|s| self.vars.get(*s).copied().map(|r| (r, 1)))
+            };
+
+            if let Some((base_reg, field_start)) = resolved_root {
+                any_interp = true;
+                if start > 0 {
+                    let pre = self.alloc_reg();
+                    self.emit(MirInst::ConstStr {
+                        dst: pre,
+                        value: rest[..start].to_string(),
+                    });
+                    parts.push(pre);
+                }
+                let mut cur_reg = base_reg;
+                for &field in &segments[field_start..] {
+                    let next_reg = self.alloc_reg();
+                    self.emit(MirInst::FieldGet {
+                        dst: next_reg,
+                        object: cur_reg,
+                        field: field.to_string(),
+                    });
+                    cur_reg = next_reg;
+                }
+                let str_reg = self.alloc_reg();
+                self.emit(MirInst::CallBuiltin {
+                    dst: str_reg,
+                    name: "转文本".into(),
+                    args: vec![cur_reg],
+                });
+                parts.push(str_reg);
+                rest = &after_open[end_rel + close.len()..];
+                continue;
             }
 
             // 未命中局部变量时保持原字面量

@@ -1,10 +1,12 @@
+use crate::fmt::{format_source, FmtStyle};
 use ling_ast::*;
-use ling_parser::parse;
+use ling_parser::{parse, parse_str_with_imports};
 use ling_sema::check;
-use ling_span::{locate_line, Diagnostic, Level, Span};
+use ling_span::{Diagnostic, Level, Span};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Write};
+use std::path::PathBuf;
 
 /// 零依赖标准 LSP (Language Server Protocol) JSON-RPC 2.0 over stdio 服务器
 /// 支持：实时红波浪线诊断、`对象.` / `对象。` 字段自动补全、悬停类型与文档提示、跳转定义
@@ -30,13 +32,14 @@ pub fn run_lsp_server() {
                             "textDocumentSync": 1,
                             "hoverProvider": true,
                             "definitionProvider": true,
+                            "documentFormattingProvider": true,
                             "completionProvider": {
                                 "triggerCharacters": [".", "。", ":", "："]
                             }
                         },
                         "serverInfo": {
                             "name": "ling-lsp",
-                            "version": "0.3.0"
+                            "version": "0.5.0"
                         }
                     }
                 });
@@ -109,6 +112,15 @@ pub fn run_lsp_server() {
                 let resp = json!({ "jsonrpc": "2.0", "id": id, "result": def });
                 write_lsp_message(&mut writer, &resp);
             }
+            "textDocument/formatting" => {
+                let uri = msg["params"]["textDocument"]["uri"].as_str().unwrap_or("");
+                let edits = docs
+                    .get(uri)
+                    .map(|src| compute_formatting_edits(src))
+                    .unwrap_or_else(|| json!([]));
+                let resp = json!({ "jsonrpc": "2.0", "id": id, "result": edits });
+                write_lsp_message(&mut writer, &resp);
+            }
             _ => {
                 if id.is_some() {
                     let resp = json!({ "jsonrpc": "2.0", "id": id, "result": Value::Null });
@@ -156,7 +168,12 @@ fn write_lsp_message<W: Write>(writer: &mut W, msg: &Value) {
 
 fn publish_diagnostics<W: Write>(writer: &mut W, uri: &str, source: &str) {
     let mut diags: Vec<Diagnostic> = Vec::new();
-    match parse(source) {
+    let parse_res = if let Some(path) = uri_to_path(uri) {
+        parse_str_with_imports(source, &path)
+    } else {
+        parse(source)
+    };
+    match parse_res {
         Ok(ast) => {
             if let Err(sema_errs) = check(&ast) {
                 diags.extend(sema_errs);
@@ -170,8 +187,14 @@ fn publish_diagnostics<W: Write>(writer: &mut W, uri: &str, source: &str) {
     let lsp_diags: Vec<Value> = diags
         .into_iter()
         .map(|d| {
-            let (sl, sc) = offset_to_lsp_pos(source, d.span.start);
-            let (el, ec) = offset_to_lsp_pos(source, d.span.end.max(d.span.start + 1));
+            let start_off = clamp_char_boundary(source, d.span.start);
+            let raw_end = if d.span.end > start_off {
+                clamp_char_boundary(source, d.span.end)
+            } else {
+                next_char_boundary(source, start_off)
+            };
+            let (sl, sc) = offset_to_lsp_pos(source, start_off);
+            let (el, ec) = offset_to_lsp_pos(source, raw_end);
             let mut full_msg = format!("[{}] {}", d.code, d.message);
             if let Some(hint) = d.hint {
                 full_msg.push_str(&format!("\n提示: {}", hint));
@@ -197,6 +220,66 @@ fn publish_diagnostics<W: Write>(writer: &mut W, uri: &str, source: &str) {
         }
     });
     write_lsp_message(writer, &notif);
+}
+
+fn compute_formatting_edits(source: &str) -> Value {
+    let formatted = format_source(source, FmtStyle::Zh);
+    if formatted == source {
+        return json!([]);
+    }
+    let (end_line, end_col) = offset_to_lsp_pos(source, source.len());
+    json!([
+        {
+            "range": {
+                "start": { "line": 0, "character": 0 },
+                "end": { "line": end_line, "character": end_col }
+            },
+            "newText": formatted
+        }
+    ])
+}
+
+fn uri_to_path(uri: &str) -> Option<PathBuf> {
+    let rest = uri.strip_prefix("file://")?;
+    let decoded = percent_decode_uri(rest);
+    // Windows URI 形如 file:///c%3A/Users/... -> 去掉前导 '/'
+    let bytes = decoded.as_bytes();
+    let cleaned = if bytes.len() >= 3
+        && bytes[0] == b'/'
+        && bytes[1].is_ascii_alphabetic()
+        && bytes[2] == b':'
+    {
+        &decoded[1..]
+    } else {
+        decoded.as_str()
+    };
+    Some(PathBuf::from(cleaned))
+}
+
+fn percent_decode_uri(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = |b: u8| -> Option<u8> {
+                match b {
+                    b'0'..=b'9' => Some(b - b'0'),
+                    b'a'..=b'f' => Some(b - b'a' + 10),
+                    b'A'..=b'F' => Some(b - b'A' + 10),
+                    _ => None,
+                }
+            };
+            if let (Some(hi), Some(lo)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn compute_completions(source: &str, line: usize, col: usize) -> Vec<Value> {
@@ -592,9 +675,43 @@ fn is_word_char(c: char) -> bool {
     c == '_' || c.is_ascii_alphanumeric() || matches!(c as u32, 0x4E00..=0x9FFF | 0x3400..=0x4DBF)
 }
 
+fn clamp_char_boundary(s: &str, mut off: usize) -> usize {
+    if off >= s.len() {
+        return s.len();
+    }
+    while off > 0 && !s.is_char_boundary(off) {
+        off -= 1;
+    }
+    off
+}
+
+fn next_char_boundary(s: &str, off: usize) -> usize {
+    let start = clamp_char_boundary(s, off);
+    if start >= s.len() {
+        return s.len();
+    }
+    let ch = s[start..].chars().next();
+    match ch {
+        Some(c) => start + c.len_utf8(),
+        None => s.len(),
+    }
+}
+
+/// 将 UTF-8 字节偏移转为 LSP 规范要求的 (0-based line, 0-based UTF-16 code unit column)
 fn offset_to_lsp_pos(source: &str, offset: usize) -> (usize, usize) {
-    let (line1, col1, _, _) = locate_line(source, offset);
-    (line1.saturating_sub(1), col1.saturating_sub(1))
+    let clamped = clamp_char_boundary(source, offset);
+    let prefix = &source[..clamped];
+    let mut line = 0usize;
+    let mut col_utf16 = 0usize;
+    for ch in prefix.chars() {
+        if ch == '\n' {
+            line += 1;
+            col_utf16 = 0;
+        } else if ch != '\r' {
+            col_utf16 += ch.len_utf16();
+        }
+    }
+    (line, col_utf16)
 }
 
 fn format_type_expr(ty: &TypeExpr) -> String {
@@ -617,5 +734,27 @@ fn format_type_expr(ty: &TypeExpr) -> String {
             .map(format_type_expr)
             .collect::<Vec<_>>()
             .join("、"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_lsp_formatting_and_utf16_offset() {
+        let raw = "流程 测(x: 整数) -> 整数 {\n返回 x + 1\n}\n";
+        let edits = compute_formatting_edits(raw);
+        let arr = edits.as_array().expect("edits array");
+        assert_eq!(arr.len(), 1);
+        let new_text = arr[0]["newText"].as_str().unwrap();
+        assert!(new_text.contains("流程 测（x： 整数） -》 整数 ｛"));
+        assert!(new_text.contains("    返回 x + 1"));
+
+        // UTF-16: 含 4 字节 Emoji ⚡(1) / 🎉(2 UTF-16 code units)
+        let line = "a🎉b";
+        let b_offset = line.find('b').unwrap();
+        let (ln, col) = offset_to_lsp_pos(line, b_offset);
+        assert_eq!((ln, col), (0, 3)); // 'a'(1) + '🎉'(2) = 3
     }
 }

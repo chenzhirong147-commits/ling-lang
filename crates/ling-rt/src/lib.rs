@@ -586,7 +586,7 @@ pub extern "C" fn ling_rt_binary(op_code: i64, left: i64, right: i64) -> i64 {
     let r = read_value(right);
     let res = match op_code {
         0 => match (&l, &r) {
-            (LingVal::Int(a), LingVal::Int(b)) => LingVal::Int(a + b),
+            (LingVal::Int(a), LingVal::Int(b)) => LingVal::Int(a.wrapping_add(*b)),
             (LingVal::Float(a), LingVal::Float(b)) => LingVal::Float(a + b),
             (LingVal::Int(a), LingVal::Float(b)) => LingVal::Float(*a as f64 + b),
             (LingVal::Float(a), LingVal::Int(b)) => LingVal::Float(a + *b as f64),
@@ -600,21 +600,27 @@ pub extern "C" fn ling_rt_binary(op_code: i64, left: i64, right: i64) -> i64 {
             _ => LingVal::Null,
         },
         1 => match (l, r) {
-            (LingVal::Int(a), LingVal::Int(b)) => LingVal::Int(a - b),
+            (LingVal::Int(a), LingVal::Int(b)) => LingVal::Int(a.wrapping_sub(b)),
             (LingVal::Float(a), LingVal::Float(b)) => LingVal::Float(a - b),
             (LingVal::Int(a), LingVal::Float(b)) => LingVal::Float(a as f64 - b),
             (LingVal::Float(a), LingVal::Int(b)) => LingVal::Float(a - b as f64),
             _ => LingVal::Null,
         },
         2 => match (l, r) {
-            (LingVal::Int(a), LingVal::Int(b)) => LingVal::Int(a * b),
+            (LingVal::Int(a), LingVal::Int(b)) => LingVal::Int(a.wrapping_mul(b)),
             (LingVal::Float(a), LingVal::Float(b)) => LingVal::Float(a * b),
             (LingVal::Int(a), LingVal::Float(b)) => LingVal::Float(a as f64 * b),
             (LingVal::Float(a), LingVal::Int(b)) => LingVal::Float(a * b as f64),
             _ => LingVal::Null,
         },
         3 => match (l, r) {
-            (LingVal::Int(a), LingVal::Int(b)) if b != 0 => LingVal::Int(a / b),
+            (LingVal::Int(a), LingVal::Int(b)) if b != 0 => match a.checked_div(b) {
+                Some(q) => LingVal::Int(q),
+                None => {
+                    record_runtime_error("整数除法溢出".into());
+                    LingVal::Null
+                }
+            },
             (LingVal::Float(a), LingVal::Float(b)) if b != 0.0 => LingVal::Float(a / b),
             (LingVal::Int(a), LingVal::Float(b)) if b != 0.0 => LingVal::Float(a as f64 / b),
             (LingVal::Float(a), LingVal::Int(b)) if b != 0 => LingVal::Float(a / b as f64),
@@ -633,7 +639,13 @@ pub extern "C" fn ling_rt_binary(op_code: i64, left: i64, right: i64) -> i64 {
         10 => LingVal::Bool(l.is_truthy() && r.is_truthy()),
         11 => LingVal::Bool(l.is_truthy() || r.is_truthy()),
         12 => match (l, r) {
-            (LingVal::Int(a), LingVal::Int(b)) if b != 0 => LingVal::Int(a % b),
+            (LingVal::Int(a), LingVal::Int(b)) if b != 0 => match a.checked_rem(b) {
+                Some(q) => LingVal::Int(q),
+                None => {
+                    record_runtime_error("整数取模溢出".into());
+                    LingVal::Null
+                }
+            },
             (LingVal::Float(a), LingVal::Float(b)) if b != 0.0 => LingVal::Float(a % b),
             (LingVal::Int(a), LingVal::Float(b)) if b != 0.0 => LingVal::Float(a as f64 % b),
             (LingVal::Float(a), LingVal::Int(b)) if b != 0 => LingVal::Float(a % b as f64),
@@ -661,6 +673,7 @@ fn compare_num(l: &LingVal, r: &LingVal) -> Option<std::cmp::Ordering> {
         (LingVal::Float(a), LingVal::Float(b)) => a.partial_cmp(b),
         (LingVal::Int(a), LingVal::Float(b)) => (*a as f64).partial_cmp(b),
         (LingVal::Float(a), LingVal::Int(b)) => a.partial_cmp(&(*b as f64)),
+        (LingVal::Str(a), LingVal::Str(b)) => Some(a.cmp(b)),
         _ => None,
     }
 }

@@ -60,8 +60,8 @@ impl ReplSession {
 
 pub fn run_repl(mock: bool, trace: bool, cache: bool) {
     println!("====================================================================");
-    println!("  灵语（Ling）v0.4 交互式解释器 (Cranelift JIT REPL)");
-    println!("  支持即时表达式、变量持久化、多行定义与全套 40 个标准库函数");
+    println!("  灵语（Ling）v0.5 交互式解释器 (Cranelift JIT REPL)");
+    println!("  支持即时表达式、变量持久化、多行定义与全套 49 个标准库函数");
     println!("  命令: :help/:帮助 | :load <文件> | :vars/:变量 | :reset | :quit");
     println!("====================================================================");
 
@@ -178,20 +178,84 @@ pub fn run_repl(mock: bool, trace: bool, cache: bool) {
 
 fn is_top_decl_start(code: &str) -> bool {
     let prefixes = [
-        "引入 ", "模型 ", "策略 ", "结构 ", "类型 ", "工具 ", "任务 ", "流程 ", "函数 ", "测试 ",
-        "结构｛", "流程 ",
+        "引入 ", "模型 ", "策略 ", "结构 ", "类型 ", "常量 ", "工具 ", "任务 ", "流程 ", "函数 ",
+        "测试 ", "结构｛",
     ];
     prefixes.iter().any(|p| code.starts_with(p))
 }
 
 fn brace_balance(s: &str) -> i32 {
+    let chars: Vec<char> = s.chars().collect();
+    let mut i = 0;
     let mut depth = 0i32;
-    for ch in s.chars() {
+    let mut in_quote = false;
+    let mut in_angle = false;
+    let mut in_corner = false;
+    let mut in_comment = false;
+
+    while i < chars.len() {
+        let ch = chars[i];
+        if in_comment {
+            if ch == '\n' {
+                in_comment = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_quote {
+            if ch == '\\' && i + 1 < chars.len() {
+                i += 2;
+                continue;
+            }
+            if ch == '"' || ch == '”' {
+                in_quote = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_angle {
+            if ch == '》' && i + 1 < chars.len() && chars[i + 1] == '》' {
+                in_angle = false;
+                i += 2;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        if in_corner {
+            if ch == '』' {
+                in_corner = false;
+            }
+            i += 1;
+            continue;
+        }
+
+        if ch == '#' || ch == '＃' {
+            in_comment = true;
+            i += 1;
+            continue;
+        }
+        if ch == '《' && i + 1 < chars.len() && chars[i + 1] == '《' {
+            in_angle = true;
+            i += 2;
+            continue;
+        }
+        if ch == '『' {
+            in_corner = true;
+            i += 1;
+            continue;
+        }
+        if ch == '"' || ch == '“' {
+            in_quote = true;
+            i += 1;
+            continue;
+        }
         match ch {
             '{' | '｛' => depth += 1,
             '}' | '｝' => depth -= 1,
             _ => {}
         }
+        i += 1;
     }
     depth
 }

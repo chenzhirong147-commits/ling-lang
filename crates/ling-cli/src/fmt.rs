@@ -1,8 +1,18 @@
 /// 灵语代码格式化工具：统一 4 空格缩进并将旧英文标点无损迁移为纯中文符号
+/// 严格保护双引号字符串（含转义引号）、单行/多行《《...》》/『...』内容以及行尾注释不被误改
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FmtStyle {
     Keep,
     Zh,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StrMode {
+    None,
+    Quoted,    // "..." / “...”
+    AnglePair, // 《《...》》
+    Corner,    // 『...』
+    Triple,    // """..."""
 }
 
 pub fn format_source(source: &str, style: FmtStyle) -> String {
@@ -13,7 +23,7 @@ pub fn format_source(source: &str, style: FmtStyle) -> String {
     for raw_line in source.lines() {
         let trimmed = raw_line.trim();
 
-        // 多行提示词内部保持原内容，仅规范闭合行缩进
+        // 多行提示词内部保持原内容，仅规范闭合行缩进与占位符
         if let Some(close_delim) = in_multiline {
             if trimmed == close_delim || trimmed.ends_with(close_delim) {
                 let converted_close = match (style, close_delim) {
@@ -58,24 +68,21 @@ pub fn format_source(source: &str, style: FmtStyle) -> String {
             indent = indent.saturating_sub(1);
         }
 
-        let styled = convert_line_style(trimmed, style);
+        let (styled, unclosed_multiline) = convert_line_style(trimmed, style);
         out.push(format!("{}{}", "    ".repeat(indent), styled));
 
-        // 检测是否进入多行提示词块
-        if trimmed.ends_with("\"\"\"") && trimmed.matches("\"\"\"").count() == 1 {
-            in_multiline = Some("\"\"\"");
-        } else if trimmed.ends_with("《《") && !trimmed.contains("》》") {
-            in_multiline = Some("》》");
-        } else if trimmed.ends_with('『') && !trimmed.contains('』') {
-            in_multiline = Some("』");
+        if let Some(close_delim) = unclosed_multiline {
+            in_multiline = Some(close_delim);
+            continue;
         }
 
-        // 统计代码区大括号净增量
+        // 统计代码区大括号净增量（严格忽略字符串与行尾注释）
         let opens = count_outside_strings(trimmed, &['{', '｛']);
         let closes = count_outside_strings(trimmed, &['}', '｝']);
         if trimmed.starts_with('}') || trimmed.starts_with('｝') {
-            // 已提前减过 1 个，补回剩余差值
-            indent = indent.saturating_add(opens).saturating_sub(closes.saturating_sub(1));
+            indent = indent
+                .saturating_add(opens)
+                .saturating_sub(closes.saturating_sub(1));
         } else {
             indent = indent.saturating_add(opens).saturating_sub(closes);
         }
@@ -89,76 +96,165 @@ pub fn format_source(source: &str, style: FmtStyle) -> String {
     joined
 }
 
-fn convert_line_style(line: &str, style: FmtStyle) -> String {
+fn convert_line_style(line: &str, style: FmtStyle) -> (String, Option<&'static str>) {
     if style == FmtStyle::Keep {
-        return line.to_string();
+        let unclosed = detect_unclosed_multiline(line);
+        return (line.to_string(), unclosed);
     }
-    if line.starts_with("///") || line.starts_with("###") || line.starts_with('#') || line.starts_with("//") {
-        return match style {
-            FmtStyle::Zh => {
-                if let Some(rest) = line.strip_prefix("///") {
-                    format!("###{}", rest)
-                } else if let Some(rest) = line.strip_prefix("//") {
-                    format!("#{}", rest)
-                } else {
-                    line.to_string()
-                }
-            }
-            FmtStyle::Keep => line.to_string(),
+    if line.starts_with("///")
+        || line.starts_with("###")
+        || line.starts_with('#')
+        || line.starts_with('＃')
+        || line.starts_with("//")
+    {
+        let converted = if let Some(rest) = line.strip_prefix("///") {
+            format!("###{}", rest)
+        } else if let Some(rest) = line.strip_prefix("//") {
+            format!("#{}", rest)
+        } else {
+            line.to_string()
         };
+        return (converted, None);
     }
 
     let mut out = String::with_capacity(line.len() + 8);
     let chars: Vec<char> = line.chars().collect();
     let mut i = 0;
-    let mut in_str = false;
+    let mut mode = StrMode::None;
 
     while i < chars.len() {
         let ch = chars[i];
-        // 三引号 / 《《 转换
-        if !in_str && i + 2 < chars.len() && ch == '"' && chars[i + 1] == '"' && chars[i + 2] == '"'
-        {
-            match style {
-                FmtStyle::Zh => out.push_str("《《"),
-                FmtStyle::Keep => out.push_str("\"\"\""),
+
+        match mode {
+            StrMode::Quoted => {
+                // 处理转义字符（例如 \"、\”、\\、\n），避免提前退出字符串
+                if ch == '\\' && i + 1 < chars.len() {
+                    out.push(ch);
+                    out.push(chars[i + 1]);
+                    i += 2;
+                    continue;
+                }
+                if ch == '"' || ch == '”' {
+                    mode = StrMode::None;
+                    out.push('”');
+                } else if ch == '{' && i + 1 < chars.len() && chars[i + 1] == '{' {
+                    out.push_str("【【");
+                    i += 2;
+                    continue;
+                } else if ch == '}' && i + 1 < chars.len() && chars[i + 1] == '}' {
+                    out.push_str("】】");
+                    i += 2;
+                    continue;
+                } else {
+                    out.push(ch);
+                }
+                i += 1;
+                continue;
             }
+            StrMode::AnglePair => {
+                if ch == '》' && i + 1 < chars.len() && chars[i + 1] == '》' {
+                    mode = StrMode::None;
+                    out.push_str("》》");
+                    i += 2;
+                    continue;
+                }
+                if ch == '{' && i + 1 < chars.len() && chars[i + 1] == '{' {
+                    out.push_str("【【");
+                    i += 2;
+                    continue;
+                }
+                if ch == '}' && i + 1 < chars.len() && chars[i + 1] == '}' {
+                    out.push_str("】】");
+                    i += 2;
+                    continue;
+                }
+                out.push(ch);
+                i += 1;
+                continue;
+            }
+            StrMode::Corner => {
+                if ch == '』' {
+                    mode = StrMode::None;
+                    out.push('』');
+                } else if ch == '{' && i + 1 < chars.len() && chars[i + 1] == '{' {
+                    out.push_str("【【");
+                    i += 2;
+                    continue;
+                } else if ch == '}' && i + 1 < chars.len() && chars[i + 1] == '}' {
+                    out.push_str("】】");
+                    i += 2;
+                    continue;
+                } else {
+                    out.push(ch);
+                }
+                i += 1;
+                continue;
+            }
+            StrMode::Triple => {
+                if i + 2 < chars.len() && ch == '"' && chars[i + 1] == '"' && chars[i + 2] == '"' {
+                    mode = StrMode::None;
+                    out.push_str("》》");
+                    i += 3;
+                    continue;
+                }
+                if ch == '{' && i + 1 < chars.len() && chars[i + 1] == '{' {
+                    out.push_str("【【");
+                    i += 2;
+                    continue;
+                }
+                if ch == '}' && i + 1 < chars.len() && chars[i + 1] == '}' {
+                    out.push_str("】】");
+                    i += 2;
+                    continue;
+                }
+                out.push(ch);
+                i += 1;
+                continue;
+            }
+            StrMode::None => {}
+        }
+
+        // 行尾注释：字符串外的 # / ＃ / // 原样保留后续全部内容
+        if ch == '#' || ch == '＃' {
+            let rest: String = chars[i..].iter().collect();
+            out.push_str(&rest);
+            break;
+        }
+        if ch == '/' && i + 1 < chars.len() && chars[i + 1] == '/' {
+            if i + 2 < chars.len() && chars[i + 2] == '/' {
+                out.push_str("###");
+                let rest: String = chars[i + 3..].iter().collect();
+                out.push_str(&rest);
+            } else {
+                out.push('#');
+                let rest: String = chars[i + 2..].iter().collect();
+                out.push_str(&rest);
+            }
+            break;
+        }
+
+        // 多行 / 定界字符串起始（完整保护单行内如 《《https://...》》 的内容）
+        if i + 2 < chars.len() && ch == '"' && chars[i + 1] == '"' && chars[i + 2] == '"' {
+            out.push_str("《《");
+            mode = StrMode::Triple;
             i += 3;
             continue;
         }
-        if !in_str && i + 1 < chars.len() && ch == '《' && chars[i + 1] == '《' {
+        if i + 1 < chars.len() && ch == '《' && chars[i + 1] == '《' {
             out.push_str("《《");
+            mode = StrMode::AnglePair;
             i += 2;
             continue;
         }
-
-        if in_str {
-            if ch == '"' || ch == '”' {
-                in_str = false;
-                out.push(match style {
-                    FmtStyle::Zh => '”',
-                    _ => '"',
-                });
-            } else if style == FmtStyle::Zh && ch == '{' && i + 1 < chars.len() && chars[i + 1] == '{' {
-                out.push_str("【【");
-                i += 2;
-                continue;
-            } else if style == FmtStyle::Zh && ch == '}' && i + 1 < chars.len() && chars[i + 1] == '}' {
-                out.push_str("】】");
-                i += 2;
-                continue;
-            } else {
-                out.push(ch);
-            }
+        if ch == '『' {
+            out.push('『');
+            mode = StrMode::Corner;
             i += 1;
             continue;
         }
-
         if ch == '"' || ch == '“' {
-            in_str = true;
-            out.push(match style {
-                FmtStyle::Zh => '“',
-                _ => '"',
-            });
+            mode = StrMode::Quoted;
+            out.push('“');
             i += 1;
             continue;
         }
@@ -167,50 +263,37 @@ fn convert_line_style(line: &str, style: FmtStyle) -> String {
         if i + 1 < chars.len() {
             let next = chars[i + 1];
             if (ch == '-' && (next == '>' || next == '》')) || (ch == '—' && next == '》') {
-                out.push_str(match style {
-                    FmtStyle::Zh => "-》",
-                    _ => "->",
-                });
+                out.push_str("-》");
                 i += 2;
                 continue;
             }
             if (ch == '.' && next == '.') || (ch == '。' && next == '。') {
-                out.push_str(match style {
-                    FmtStyle::Zh => "。。",
-                    _ => "..",
-                });
+                out.push_str("。。");
                 i += 2;
                 continue;
             }
             if (ch == '>' || ch == '》') && (next == '=' || next == '＝') {
-                out.push_str(match style {
-                    FmtStyle::Zh => "》=",
-                    _ => ">=",
-                });
+                out.push_str("》＝");
                 i += 2;
                 continue;
             }
             if (ch == '<' || ch == '《') && (next == '=' || next == '＝') {
-                out.push_str(match style {
-                    FmtStyle::Zh => "《=",
-                    _ => "<=",
-                });
+                out.push_str("《＝");
                 i += 2;
                 continue;
             }
             if (ch == '!' || ch == '！') && (next == '=' || next == '＝') {
-                out.push_str(match style {
-                    FmtStyle::Zh => "！=",
-                    _ => "!=",
-                });
+                out.push_str("！＝");
+                i += 2;
+                continue;
+            }
+            if (ch == '=' || ch == '＝') && (next == '=' || next == '＝') {
+                out.push_str("＝＝");
                 i += 2;
                 continue;
             }
             if (ch == '|' && next == '|') || (ch == '、' && next == '、') {
-                out.push_str(match style {
-                    FmtStyle::Zh => "、、",
-                    _ => "||",
-                });
+                out.push_str("、、");
                 i += 2;
                 continue;
             }
@@ -233,44 +316,130 @@ fn convert_line_style(line: &str, style: FmtStyle) -> String {
             && i + 1 < chars.len()
             && chars[i + 1].is_ascii_digit();
 
-        let mapped = match style {
-            FmtStyle::Zh => match ch {
-                '{' => '｛',
-                '}' => '｝',
-                '(' => '（',
-                ')' => '）',
-                '[' => '【',
-                ']' => '】',
-                ':' => '：',
-                ',' => '，',
-                ';' => '；',
-                '?' => '？',
-                '!' => '！',
-                '|' => '、',
-                '.' if !is_float_dot => '。',
-                '<' => '《',
-                '>' => '》',
-                other => other,
-            },
-            FmtStyle::Keep => ch,
+        let mapped = match ch {
+            '{' => '｛',
+            '}' => '｝',
+            '(' => '（',
+            ')' => '）',
+            '[' => '【',
+            ']' => '】',
+            ':' => '：',
+            ',' => '，',
+            ';' => '；',
+            '?' => '？',
+            '!' => '！',
+            '|' => '、',
+            '.' if !is_float_dot => '。',
+            '<' => '《',
+            '>' => '》',
+            other => other,
         };
         out.push(mapped);
         i += 1;
     }
-    out
+
+    let unclosed = match mode {
+        StrMode::AnglePair => Some("》》"),
+        StrMode::Corner => Some("』"),
+        StrMode::Triple => Some("\"\"\""),
+        _ => None,
+    };
+    (out, unclosed)
+}
+
+fn detect_unclosed_multiline(line: &str) -> Option<&'static str> {
+    let (_, unclosed) = convert_line_style(line, FmtStyle::Zh);
+    unclosed
 }
 
 fn count_outside_strings(line: &str, targets: &[char]) -> usize {
-    let mut in_str = false;
+    let chars: Vec<char> = line.chars().collect();
+    let mut i = 0;
+    let mut mode = StrMode::None;
     let mut count = 0;
-    for ch in line.chars() {
-        if ch == '"' || ch == '“' || ch == '”' {
-            in_str = !in_str;
+    while i < chars.len() {
+        let ch = chars[i];
+        match mode {
+            StrMode::Quoted => {
+                if ch == '\\' && i + 1 < chars.len() {
+                    i += 2;
+                    continue;
+                }
+                if ch == '"' || ch == '”' {
+                    mode = StrMode::None;
+                }
+                i += 1;
+                continue;
+            }
+            StrMode::AnglePair => {
+                if ch == '》' && i + 1 < chars.len() && chars[i + 1] == '》' {
+                    mode = StrMode::None;
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+                continue;
+            }
+            StrMode::Corner => {
+                if ch == '』' {
+                    mode = StrMode::None;
+                }
+                i += 1;
+                continue;
+            }
+            StrMode::Triple => {
+                if i + 2 < chars.len() && ch == '"' && chars[i + 1] == '"' && chars[i + 2] == '"' {
+                    mode = StrMode::None;
+                    i += 3;
+                    continue;
+                }
+                i += 1;
+                continue;
+            }
+            StrMode::None => {}
+        }
+
+        if ch == '#' || ch == '＃' || (ch == '/' && i + 1 < chars.len() && chars[i + 1] == '/') {
+            break;
+        }
+        if i + 2 < chars.len() && ch == '"' && chars[i + 1] == '"' && chars[i + 2] == '"' {
+            mode = StrMode::Triple;
+            i += 3;
             continue;
         }
-        if !in_str && targets.contains(&ch) {
+        if i + 1 < chars.len() && ch == '《' && chars[i + 1] == '《' {
+            mode = StrMode::AnglePair;
+            i += 2;
+            continue;
+        }
+        if ch == '『' {
+            mode = StrMode::Corner;
+            i += 1;
+            continue;
+        }
+        if ch == '"' || ch == '“' {
+            mode = StrMode::Quoted;
+            i += 1;
+            continue;
+        }
+        if targets.contains(&ch) {
             count += 1;
         }
+        i += 1;
     }
     count
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_fmt_preserves_multiline_url_inline_comment_and_escapes() {
+        let src = "流程 主流程(x: 整数) -> 文本 {\n地址 = 《《https://example.com/a:b》》 # note: x, y\n话 = \"他说: \\\"ok:1\\\"\"\n若 x >= 1 && x != 2 {\n返回 地址\n}\n返回 话\n}\n";
+        let out = format_source(src, FmtStyle::Zh);
+        assert!(out.contains("《《https://example.com/a:b》》 # note: x, y"), "{}", out);
+        assert!(out.contains("“他说: \\\"ok:1\\\"”"), "{}", out);
+        assert!(out.contains("若 x 》＝ 1 && x ！＝ 2 ｛"), "{}", out);
+    }
 }

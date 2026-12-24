@@ -19,15 +19,23 @@ pub fn parse_file_with_imports(file_path: &Path) -> Result<(Program, String), Ve
             Span::default(),
         )]
     })?;
+    let merged = parse_str_with_imports(&source, file_path)?;
+    Ok((merged, source))
+}
+
+/// 解析内存源码并按 `virtual_file_path` 所在目录递归合并所有 `引入` 模块（供 LSP 实时诊断使用）
+pub fn parse_str_with_imports(
+    source: &str,
+    virtual_file_path: &Path,
+) -> Result<Program, Vec<Diagnostic>> {
     let mut visited = HashSet::new();
-    let canon = file_path
+    let canon = virtual_file_path
         .canonicalize()
-        .unwrap_or_else(|_| file_path.to_path_buf());
+        .unwrap_or_else(|_| virtual_file_path.to_path_buf());
     visited.insert(canon);
 
-    let prog = parse(&source)?;
-    let merged = resolve_imports(prog, file_path, &mut visited)?;
-    Ok((merged, source))
+    let prog = parse(source)?;
+    resolve_imports(prog, virtual_file_path, &mut visited)
 }
 
 fn resolve_imports(
@@ -36,7 +44,9 @@ fn resolve_imports(
     visited: &mut HashSet<PathBuf>,
 ) -> Result<Program, Vec<Diagnostic>> {
     let base_dir = cur_file.parent().unwrap_or_else(|| Path::new("."));
-    let mut merged_decls = Vec::new();
+    let mut imported_non_flows = Vec::new();
+    let mut imported_flows = Vec::new();
+    let mut local_decls = Vec::new();
     for decl in program.decls {
         if let TopDecl::Import(imp) = decl {
             let mut target = base_dir.join(&imp.path);
@@ -72,11 +82,24 @@ fn resolve_imports(
             } else {
                 visited.extend(sub_visited);
             }
-            merged_decls.extend(resolved_sub.decls);
+            for sd in resolved_sub.decls {
+                if matches!(sd, TopDecl::Flow(_) | TopDecl::Test(_)) {
+                    imported_flows.push(sd);
+                } else {
+                    imported_non_flows.push(sd);
+                }
+            }
         } else {
-            merged_decls.push(decl);
+            local_decls.push(decl);
         }
     }
+    // 顺序：导入的非流程声明（类型/常量/结构/模型等） -> 本文件全部声明（确保本文件首个流程为默认入口） -> 导入的流程/测试
+    let mut merged_decls = Vec::with_capacity(
+        imported_non_flows.len() + local_decls.len() + imported_flows.len(),
+    );
+    merged_decls.extend(imported_non_flows);
+    merged_decls.extend(local_decls);
+    merged_decls.extend(imported_flows);
     Ok(Program {
         decls: merged_decls,
     })
