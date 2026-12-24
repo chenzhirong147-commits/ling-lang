@@ -1,0 +1,18 @@
+[package]
+name = "ling-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+ling-ast = { workspace = true }
+ling-lexer = { workspace = true }
+ling-mir = { workspace = true }
+ling-parser = { workspace = true }
+ling-sap = { workspace = true }
+ling-sema = { workspace = true }
+ling-span = { workspace = true }
+serde_json = { workspace = true }

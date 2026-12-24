@@ -1,0 +1,133 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Ling",
+  "scopeName": "source.ling",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#declarations" },
+    { "include": "#keywords" },
+    { "include": "#types" },
+    { "include": "#calls" },
+    { "include": "#numbers" },
+    { "include": "#operators" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        { "name": "comment.line.documentation.ling", "match": "(###|＃＃＃).*$" },
+        { "name": "comment.line.number-sign.ling", "match": "(#|＃).*$" }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.triple.ling",
+          "begin": "(《《|『)",
+          "end": "(》》|』)",
+          "patterns": [
+            {
+              "name": "meta.embedded.expression.ling",
+              "match": "(｛｛|【【)([^｝】]+)(｝｝|】】)",
+              "captures": {
+                "1": { "name": "punctuation.definition.template-expression.begin.ling" },
+                "2": { "name": "variable.parameter.ling" },
+                "3": { "name": "punctuation.definition.template-expression.end.ling" }
+              }
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.double.ling",
+          "begin": "“",
+          "end": "”",
+          "patterns": [
+            { "name": "constant.character.escape.ling", "match": "\\\\." },
+            {
+              "name": "meta.embedded.expression.ling",
+              "match": "(｛｛|【【)([^｝】]+)(｝｝|】】)",
+              "captures": {
+                "1": { "name": "punctuation.definition.template-expression.begin.ling" },
+                "2": { "name": "variable.parameter.ling" },
+                "3": { "name": "punctuation.definition.template-expression.end.ling" }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "match": "(?<![\\u4e00-\\u9fa5_a-zA-Z0-9])(结构|类型|模型|策略)\\s+([\\u4e00-\\u9fa5_a-zA-Z][\\u4e00-\\u9fa5_a-zA-Z0-9]*)",
+          "captures": {
+            "1": { "name": "storage.type.class.ling" },
+            "2": { "name": "entity.name.type.struct.ling" }
+          }
+        },
+        {
+          "match": "(?<![\\u4e00-\\u9fa5_a-zA-Z0-9])(任务|流程|函数|工具)\\s+([\\u4e00-\\u9fa5_a-zA-Z][\\u4e00-\\u9fa5_a-zA-Z0-9]*)",
+          "captures": {
+            "1": { "name": "keyword.declaration.function.ling" },
+            "2": { "name": "entity.name.function.ling" }
+          }
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.ling",
+          "match": "(?<![\\u4e00-\\u9fa5_a-zA-Z0-9])(引入|作为|常量|测试|若语义|若|否则|尝试|捕获|抛出|匹配|默认|并行|遍历|在|限流|循环|最多|跳出|继续|调用|返回|断言语义|断言|来自|环境)(?![\\u4e00-\\u9fa5_a-zA-Z0-9])"
+        },
+        {
+          "name": "variable.other.property.ling",
+          "match": "(?<![\\u4e00-\\u9fa5_a-zA-Z0-9])(使用|角色|提示|允许工具|需确认工具|最大步数|预算|会话窗口|流式|会话|重试|超时|顺序|驱动|地址|名称|密钥|温度|输入)(?=\\s*：)"
+        },
+        {
+          "name": "constant.language.boolean.ling",
+          "match": "(?<![\\u4e00-\\u9fa5_a-zA-Z0-9])(真|假|无)(?![\\u4e00-\\u9fa5_a-zA-Z0-9])"
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "support.type.primitive.ling",
+          "match": "(?<![\\u4e00-\\u9fa5_a-zA-Z0-9])(文本|整数|小数|布尔|图片|文件|映射)(?![\\u4e00-\\u9fa5_a-zA-Z0-9])"
+        }
+      ]
+    },
+    "calls": {
+      "patterns": [
+        {
+          "name": "support.function.builtin.ling",
+          "match": "(?<![\\u4e00-\\u9fa5_a-zA-Z0-9])(打印|长度|转文本|追加|拼接|包含|分割|替换|去空白|读文件|写文件|反序列化|序列化|当前时间|清空会话|网络请求|网络获取|网络提交|正则匹配|正则提取|截取|转大写|转小写|开头是|结尾是|转整数|转小数|删除|排序|去重|切片|所有键|所有值|合并|最大|最小|绝对值|取整|随机数|唯一标识|休眠|文件存在|列目录|嵌入|相似度|分块|建知识库|入库|检索|清知识库|工具列表|调用工具)(?=\\s*（)"
+        },
+        {
+          "name": "entity.name.function.call.ling",
+          "match": "([\\u4e00-\\u9fa5_a-zA-Z][\\u4e00-\\u9fa5_a-zA-Z0-9]*)(?=\\s*（)"
+        },
+        {
+          "match": "(-》|—》|→)\\s*([\\u4e00-\\u9fa5_a-zA-Z][\\u4e00-\\u9fa5_a-zA-Z0-9]*)",
+          "captures": {
+            "1": { "name": "keyword.operator.arrow.ling" },
+            "2": { "name": "entity.name.function.pipe.ling" }
+          }
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        { "name": "constant.numeric.range.ling", "match": "\\b\\d+(?:。。|……)\\d+\\b" },
+        { "name": "constant.numeric.ling", "match": "\\b\\d+(\\.\\d+)?(秒|次)?\\b" }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        { "name": "keyword.operator.arrow.ling", "match": "-》|—》|→" },
+        { "name": "keyword.operator.comparison.ling", "match": "？？|？。|\\+=|＋=|＋＝|\\-=|－=|－＝|\\*=|×=|×＝|/=|÷=|÷＝|%=|％=|％＝|%|％|==|＝＝|！=|！＝|≠|《=|《＝|≤|》=|》＝|≥|《|》|&&|＆＆|、、|\\+|＋|\\-|－|\\*|×|/|÷|、" }
+      ]
+    }
+  }
+}

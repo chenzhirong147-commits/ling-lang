@@ -1,0 +1,349 @@
+use ling_span::Span;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Program {
+    pub decls: Vec<TopDecl>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum TopDecl {
+    Import(ImportDecl),
+    Model(ModelDecl),
+    Policy(PolicyDecl),
+    Struct(StructDecl),
+    TypeAlias(TypeAliasDecl),
+    Const(ConstDecl),
+    Tool(ToolDecl),
+    Task(TaskDecl),
+    Flow(FlowDecl),
+    Test(TestDecl),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImportDecl {
+    pub path: String,
+    pub alias: Option<String>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TypeAliasDecl {
+    pub name: String,
+    pub doc: Option<String>,
+    pub ty: TypeExpr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConstDecl {
+    pub name: String,
+    pub ty: Option<TypeExpr>,
+    pub value: Expr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelDecl {
+    pub name: String,
+    pub props: Vec<KeyValue>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PolicyDecl {
+    pub name: String,
+    pub props: Vec<KeyValue>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KeyValue {
+    pub key: String,
+    pub value: Expr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StructDecl {
+    pub name: String,
+    pub doc: Option<String>,
+    pub fields: Vec<FieldDecl>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FieldDecl {
+    pub name: String,
+    pub doc: Option<String>,
+    pub ty: TypeExpr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolDecl {
+    pub name: String,
+    pub doc: Option<String>,
+    pub params: Vec<Param>,
+    pub ret_ty: Option<TypeExpr>,
+    pub source: String,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TaskDecl {
+    pub name: String,
+    pub doc: Option<String>,
+    pub params: Vec<Param>,
+    pub ret_ty: TypeExpr,
+    pub props: Vec<KeyValue>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FlowDecl {
+    pub name: String,
+    pub doc: Option<String>,
+    pub params: Vec<Param>,
+    pub ret_ty: TypeExpr,
+    pub body: Vec<Stmt>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TestDecl {
+    pub name: String,
+    pub input: Expr,
+    pub assertions: Vec<AssertStmt>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum AssertStmt {
+    Expr {
+        expr: Expr,
+        span: Span,
+    },
+    Semantic {
+        target: Expr,
+        condition: String,
+        span: Span,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Param {
+    pub name: String,
+    pub ty: TypeExpr,
+    pub default: Option<Expr>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TypeExpr {
+    Void,
+    Text,
+    Int,
+    Float,
+    Bool,
+    Image,
+    File,
+    Named(String),
+    Literal(String),
+    IntRange { min: i64, max: i64 },
+    List(Box<TypeExpr>),
+    Map(Box<TypeExpr>, Box<TypeExpr>),
+    Optional(Box<TypeExpr>),
+    Union(Vec<TypeExpr>),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum Stmt {
+    Const {
+        name: String,
+        value: Expr,
+        span: Span,
+    },
+    Assign {
+        name: String,
+        value: Expr,
+        span: Span,
+    },
+    FieldAssign {
+        target: Expr,
+        field: String,
+        value: Expr,
+        span: Span,
+    },
+    IndexAssign {
+        target: Expr,
+        index: Expr,
+        value: Expr,
+        span: Span,
+    },
+    Throw {
+        value: Expr,
+        span: Span,
+    },
+    TryCatch {
+        try_body: Vec<Stmt>,
+        err_var: String,
+        catch_body: Vec<Stmt>,
+        span: Span,
+    },
+    Match {
+        target: Expr,
+        arms: Vec<MatchArm>,
+        span: Span,
+    },
+    If {
+        cond: Expr,
+        then_body: Vec<Stmt>,
+        else_body: Option<Vec<Stmt>>,
+        span: Span,
+    },
+    SemanticIf {
+        target: Expr,
+        condition: String,
+        then_body: Vec<Stmt>,
+        else_body: Option<Vec<Stmt>>,
+        span: Span,
+    },
+    ForIn {
+        item: String,
+        val_item: Option<String>,
+        iterable: Expr,
+        body: Vec<Stmt>,
+        span: Span,
+    },
+    While {
+        cond: Expr,
+        max_iters: Option<i64>,
+        body: Vec<Stmt>,
+        span: Span,
+    },
+    Break {
+        span: Span,
+    },
+    Continue {
+        span: Span,
+    },
+    Parallel {
+        bindings: Vec<(String, Expr, Span)>,
+        span: Span,
+    },
+    Return {
+        value: Option<Expr>,
+        span: Span,
+    },
+    Expr {
+        expr: Expr,
+        span: Span,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MatchArm {
+    /// None 表示 `默认` 分支
+    pub pattern: Option<Expr>,
+    pub body: Vec<Stmt>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Expr {
+    pub kind: ExprKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum ExprKind {
+    Int(i64),
+    Float(f64),
+    Bool(bool),
+    Null,
+    String(String),
+    Ident(String),
+    List(Vec<Expr>),
+    MapInit(Vec<(Expr, Expr)>),
+    StructInit {
+        name: String,
+        fields: Vec<(String, Expr)>,
+    },
+    Env {
+        key: String,
+    },
+    FieldAccess {
+        object: Box<Expr>,
+        field: String,
+    },
+    OptionalFieldAccess {
+        object: Box<Expr>,
+        field: String,
+    },
+    Range {
+        start: Box<Expr>,
+        end: Box<Expr>,
+    },
+    Index {
+        target: Box<Expr>,
+        index: Box<Expr>,
+    },
+    Call {
+        callee: String,
+        args: Vec<CallArg>,
+        is_tool: bool,
+    },
+    Pipe {
+        input: Box<Expr>,
+        callee: String,
+        extra_args: Vec<CallArg>,
+    },
+    Unary {
+        op: UnaryOp,
+        expr: Box<Expr>,
+    },
+    Binary {
+        op: BinOp,
+        left: Box<Expr>,
+        right: Box<Expr>,
+    },
+    ParallelFor {
+        item: String,
+        val_item: Option<String>,
+        iterable: Box<Expr>,
+        concurrency: Option<Box<Expr>>,
+        body: Vec<Stmt>,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CallArg {
+    pub name: Option<String>,
+    pub value: Expr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UnaryOp {
+    Neg,
+    Not,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    Coalesce,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    And,
+    Or,
+}

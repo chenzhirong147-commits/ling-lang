@@ -1,0 +1,621 @@
+use ling_ast::*;
+use ling_parser::parse;
+use ling_sema::check;
+use ling_span::{locate_line, Diagnostic, Level, Span};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::io::{self, BufRead, BufReader, Write};
+
+/// 零依赖标准 LSP (Language Server Protocol) JSON-RPC 2.0 over stdio 服务器
+/// 支持：实时红波浪线诊断、`对象.` / `对象。` 字段自动补全、悬停类型与文档提示、跳转定义
+pub fn run_lsp_server() {
+    let stdin = io::stdin();
+    let mut reader = BufReader::new(stdin.lock());
+    let stdout = io::stdout();
+    let mut writer = stdout.lock();
+
+    let mut docs: HashMap<String, String> = HashMap::new();
+
+    while let Some(msg) = read_lsp_message(&mut reader) {
+        let method = msg["method"].as_str().unwrap_or("");
+        let id = msg.get("id").cloned();
+
+        match method {
+            "initialize" => {
+                let resp = json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "capabilities": {
+                            "textDocumentSync": 1,
+                            "hoverProvider": true,
+                            "definitionProvider": true,
+                            "completionProvider": {
+                                "triggerCharacters": [".", "。", ":", "："]
+                            }
+                        },
+                        "serverInfo": {
+                            "name": "ling-lsp",
+                            "version": "0.3.0"
+                        }
+                    }
+                });
+                write_lsp_message(&mut writer, &resp);
+            }
+            "shutdown" => {
+                let resp = json!({ "jsonrpc": "2.0", "id": id, "result": Value::Null });
+                write_lsp_message(&mut writer, &resp);
+            }
+            "exit" => break,
+            "textDocument/didOpen" => {
+                if let (Some(uri), Some(text)) = (
+                    msg["params"]["textDocument"]["uri"].as_str(),
+                    msg["params"]["textDocument"]["text"].as_str(),
+                ) {
+                    docs.insert(uri.to_string(), text.to_string());
+                    publish_diagnostics(&mut writer, uri, text);
+                }
+            }
+            "textDocument/didChange" => {
+                if let (Some(uri), Some(text)) = (
+                    msg["params"]["textDocument"]["uri"].as_str(),
+                    msg["params"]["contentChanges"][0]["text"].as_str(),
+                ) {
+                    docs.insert(uri.to_string(), text.to_string());
+                    publish_diagnostics(&mut writer, uri, text);
+                }
+            }
+            "textDocument/didSave" => {
+                if let Some(uri) = msg["params"]["textDocument"]["uri"].as_str() {
+                    if let Some(text) = docs.get(uri) {
+                        publish_diagnostics(&mut writer, uri, text);
+                    }
+                }
+            }
+            "textDocument/completion" => {
+                let uri = msg["params"]["textDocument"]["uri"].as_str().unwrap_or("");
+                let line = msg["params"]["position"]["line"].as_u64().unwrap_or(0) as usize;
+                let col = msg["params"]["position"]["character"].as_u64().unwrap_or(0) as usize;
+                let items = docs
+                    .get(uri)
+                    .map(|src| compute_completions(src, line, col))
+                    .unwrap_or_default();
+                let resp = json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": { "isIncomplete": false, "items": items }
+                });
+                write_lsp_message(&mut writer, &resp);
+            }
+            "textDocument/hover" => {
+                let uri = msg["params"]["textDocument"]["uri"].as_str().unwrap_or("");
+                let line = msg["params"]["position"]["line"].as_u64().unwrap_or(0) as usize;
+                let col = msg["params"]["position"]["character"].as_u64().unwrap_or(0) as usize;
+                let hover = docs
+                    .get(uri)
+                    .and_then(|src| compute_hover(src, line, col))
+                    .unwrap_or(Value::Null);
+                let resp = json!({ "jsonrpc": "2.0", "id": id, "result": hover });
+                write_lsp_message(&mut writer, &resp);
+            }
+            "textDocument/definition" => {
+                let uri = msg["params"]["textDocument"]["uri"].as_str().unwrap_or("");
+                let line = msg["params"]["position"]["line"].as_u64().unwrap_or(0) as usize;
+                let col = msg["params"]["position"]["character"].as_u64().unwrap_or(0) as usize;
+                let def = docs
+                    .get(uri)
+                    .and_then(|src| compute_definition(uri, src, line, col))
+                    .unwrap_or(Value::Null);
+                let resp = json!({ "jsonrpc": "2.0", "id": id, "result": def });
+                write_lsp_message(&mut writer, &resp);
+            }
+            _ => {
+                if id.is_some() {
+                    let resp = json!({ "jsonrpc": "2.0", "id": id, "result": Value::Null });
+                    write_lsp_message(&mut writer, &resp);
+                }
+            }
+        }
+    }
+}
+
+fn read_lsp_message<R: BufRead>(reader: &mut R) -> Option<Value> {
+    let mut content_len: usize = 0;
+    loop {
+        let mut header = String::new();
+        let n = reader.read_line(&mut header).ok()?;
+        if n == 0 {
+            return None;
+        }
+        let trimmed = header.trim();
+        if trimmed.is_empty() {
+            break;
+        }
+        if let Some(v) = trimmed.strip_prefix("Content-Length:") {
+            content_len = v.trim().parse::<usize>().unwrap_or(0);
+        }
+    }
+    if content_len == 0 {
+        return None;
+    }
+    let mut body = vec![0u8; content_len];
+    reader.read_exact(&mut body).ok()?;
+    serde_json::from_slice(&body).ok()
+}
+
+fn write_lsp_message<W: Write>(writer: &mut W, msg: &Value) {
+    let body = msg.to_string();
+    let _ = write!(
+        writer,
+        "Content-Length: {}\r\n\r\n{}",
+        body.len(),
+        body
+    );
+    let _ = writer.flush();
+}
+
+fn publish_diagnostics<W: Write>(writer: &mut W, uri: &str, source: &str) {
+    let mut diags: Vec<Diagnostic> = Vec::new();
+    match parse(source) {
+        Ok(ast) => {
+            if let Err(sema_errs) = check(&ast) {
+                diags.extend(sema_errs);
+            }
+        }
+        Err(parse_errs) => {
+            diags.extend(parse_errs);
+        }
+    }
+
+    let lsp_diags: Vec<Value> = diags
+        .into_iter()
+        .map(|d| {
+            let (sl, sc) = offset_to_lsp_pos(source, d.span.start);
+            let (el, ec) = offset_to_lsp_pos(source, d.span.end.max(d.span.start + 1));
+            let mut full_msg = format!("[{}] {}", d.code, d.message);
+            if let Some(hint) = d.hint {
+                full_msg.push_str(&format!("\n提示: {}", hint));
+            }
+            json!({
+                "range": {
+                    "start": { "line": sl, "character": sc },
+                    "end": { "line": el, "character": ec }
+                },
+                "severity": if d.level == Level::Error { 1 } else { 2 },
+                "source": "ling",
+                "message": full_msg
+            })
+        })
+        .collect();
+
+    let notif = json!({
+        "jsonrpc": "2.0",
+        "method": "textDocument/publishDiagnostics",
+        "params": {
+            "uri": uri,
+            "diagnostics": lsp_diags
+        }
+    });
+    write_lsp_message(writer, &notif);
+}
+
+fn compute_completions(source: &str, line: usize, col: usize) -> Vec<Value> {
+    let line_text = source.lines().nth(line).unwrap_or("");
+    let prefix: String = line_text.chars().take(col).collect();
+    let ast = parse(source).ok().or_else(|| {
+        // 用户刚敲下 `变量.` / `变量。` 时当前行未写完，临时补占位标识符以便仍能解析出完整符号表
+        let patched: String = source
+            .lines()
+            .enumerate()
+            .map(|(i, l)| {
+                if i == line {
+                    let chars: Vec<char> = l.chars().collect();
+                    let split = col.min(chars.len());
+                    let left: String = chars[..split].iter().collect();
+                    let right: String = chars[split..].iter().collect();
+                    format!("{}__ling_complete__{}", left, right)
+                } else {
+                    l.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        parse(&patched).ok()
+    });
+
+    // 1. 字段补全：触发在 `变量.` 或 `变量。` 之后
+    if let Some(before_dot) = prefix
+        .strip_suffix('.')
+        .or_else(|| prefix.strip_suffix('。'))
+    {
+        let var_name: String = before_dot
+            .chars()
+            .rev()
+            .take_while(|c| is_word_char(*c))
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect();
+        if let Some(prog) = &ast {
+            if let Some(struct_decl) = resolve_var_struct(prog, &var_name) {
+                return struct_decl
+                    .fields
+                    .iter()
+                    .map(|f| {
+                        json!({
+                            "label": f.name,
+                            "kind": 5, // Field
+                            "detail": format_type_expr(&f.ty),
+                            "documentation": f.doc.clone().unwrap_or_default()
+                        })
+                    })
+                    .collect();
+            }
+        }
+    }
+
+    // 2. 通用补全：关键字 + 内置函数 + 当前文件声明的结构/任务/流程/工具
+    let mut items = Vec::new();
+    for kw in [
+        "结构", "类型", "常量", "任务", "流程", "函数", "工具", "模型", "策略", "测试", "引入",
+        "作为", "若", "否则", "若语义", "匹配", "默认", "尝试", "捕获", "抛出", "并行", "遍历",
+        "在", "循环", "跳出", "继续", "返回", "调用", "断言", "断言语义", "文本", "整数",
+        "小数", "布尔", "图片", "文件", "映射", "真", "假", "无",
+    ] {
+        items.push(json!({ "label": kw, "kind": 14, "detail": "灵语关键字" }));
+    }
+    for bi in [
+        ("打印", "打印（a，…）-》 文本"),
+        ("长度", "长度（列表或文本）-》 整数"),
+        ("转文本", "转文本（任意）-》 文本"),
+        ("追加", "追加（列表，元素）"),
+        ("拼接", "拼接（列表，分隔符）-》 文本"),
+        ("包含", "包含（目标，子项）-》 布尔"),
+        ("分割", "分割（文本，分隔符）-》 文本【】"),
+        ("替换", "替换（文本，旧，新）-》 文本"),
+        ("去空白", "去空白（文本）-》 文本"),
+        ("读文件", "读文件（路径）-》 文本"),
+        ("写文件", "写文件（路径，内容）-》 布尔"),
+        ("反序列化", "反序列化（文本）-》 对象"),
+        ("序列化", "序列化（值）-》 文本"),
+        ("当前时间", "当前时间（）-》 文本"),
+        ("清空会话", "清空会话（任务名？）-》 布尔"),
+        ("网络请求", "网络请求（方法，地址，请求体？，请求头？）-》 映射《文本，文本》"),
+        ("网络获取", "网络获取（地址，请求头？）-》 文本"),
+        ("网络提交", "网络提交（地址，请求体，请求头？）-》 文本"),
+        ("正则匹配", "正则匹配（文本，模式）-》 布尔"),
+        ("正则提取", "正则提取（文本，模式）-》 文本【】"),
+        ("截取", "截取（文本，起始，结束？）-》 文本"),
+        ("转大写", "转大写（文本）-》 文本"),
+        ("转小写", "转小写（文本）-》 文本"),
+        ("开头是", "开头是（文本，前缀）-》 布尔"),
+        ("结尾是", "结尾是（文本，后缀）-》 布尔"),
+        ("转整数", "转整数（值）-》 整数"),
+        ("转小数", "转小数（值）-》 小数"),
+        ("删除", "删除（列表或映射，下标或键）-》 布尔"),
+        ("排序", "排序（列表，降序？）-》 列表"),
+        ("去重", "去重（列表）-》 列表"),
+        ("切片", "切片（列表，起始，结束？）-》 列表"),
+        ("所有键", "所有键（映射）-》 文本【】"),
+        ("所有值", "所有值（映射）-》 列表"),
+        ("合并", "合并（目标，来源）-》 列表或映射"),
+        ("最大", "最大（a，b）"),
+        ("最小", "最小（a，b）"),
+        ("绝对值", "绝对值（x）"),
+        ("取整", "取整（x）-》 整数"),
+        ("随机数", "随机数（最小？，最大？）"),
+        ("唯一标识", "唯一标识（）-》 文本"),
+        ("休眠", "休眠（毫秒）-》 布尔"),
+        ("文件存在", "文件存在（路径）-》 布尔"),
+        ("列目录", "列目录（路径）-》 文本【】"),
+        ("嵌入", "嵌入（文本，模型？，地址？，密钥环境变量？）-》 小数【】"),
+        ("相似度", "相似度（向量甲，向量乙）-》 小数"),
+        ("分块", "分块（文本，块大小？，重叠？）-》 文本【】"),
+        ("建知识库", "建知识库（名称，持久化路径？）-》 文本"),
+        ("入库", "入库（库名，文本或文本列表，标签？）-》 整数"),
+        ("检索", "检索（库名，问题，条数？）-》 映射《文本，文本》【】"),
+        ("清知识库", "清知识库（库名）-》 布尔"),
+        ("工具列表", "工具列表（MCP服务地址）-》 映射《文本，文本》【】"),
+        ("调用工具", "调用工具（MCP服务地址，工具名，参数映射？）-》 文本"),
+    ] {
+        items.push(json!({ "label": bi.0, "kind": 3, "detail": bi.1 }));
+    }
+
+    if let Some(prog) = &ast {
+        for decl in &prog.decls {
+            match decl {
+                TopDecl::Struct(s) => items.push(json!({
+                    "label": s.name,
+                    "kind": 22,
+                    "detail": format!("结构 ({} 个字段)", s.fields.len()),
+                    "documentation": s.doc.clone().unwrap_or_default()
+                })),
+                TopDecl::TypeAlias(ta) => items.push(json!({
+                    "label": ta.name,
+                    "kind": 22,
+                    "detail": format!("类型别名 = {}", format_type_expr(&ta.ty)),
+                    "documentation": ta.doc.clone().unwrap_or_default()
+                })),
+                TopDecl::Const(c) => items.push(json!({
+                    "label": c.name,
+                    "kind": 21,
+                    "detail": "常量"
+                })),
+                TopDecl::Task(t) => items.push(json!({
+                    "label": t.name,
+                    "kind": 3,
+                    "detail": format!("任务 -> {}", format_type_expr(&t.ret_ty))
+                })),
+                TopDecl::Flow(f) => items.push(json!({
+                    "label": f.name,
+                    "kind": 3,
+                    "detail": format!("流程 -> {}", format_type_expr(&f.ret_ty))
+                })),
+                TopDecl::Tool(t) => items.push(json!({
+                    "label": t.name,
+                    "kind": 2,
+                    "detail": format!("工具 ({})", t.source),
+                    "documentation": t.doc.clone().unwrap_or_default()
+                })),
+                _ => {}
+            }
+        }
+    }
+    items
+}
+
+fn compute_hover(source: &str, line: usize, col: usize) -> Option<Value> {
+    let word = word_at_position(source, line, col)?;
+    let prog = parse(source).ok()?;
+
+    for decl in &prog.decls {
+        match decl {
+            TopDecl::Struct(s) if s.name == word => {
+                let mut md = format!("**结构 `{}`**\n\n```ling\n", s.name);
+                for f in &s.fields {
+                    if let Some(doc) = &f.doc {
+                        md.push_str(&format!("### {}\n", doc));
+                    }
+                    md.push_str(&format!("{}：{}\n", f.name, format_type_expr(&f.ty)));
+                }
+                md.push_str("```");
+                return Some(json!({ "contents": { "kind": "markdown", "value": md } }));
+            }
+            TopDecl::Task(t) if t.name == word => {
+                let params: Vec<String> = t
+                    .params
+                    .iter()
+                    .map(|p| format!("{}：{}", p.name, format_type_expr(&p.ty)))
+                    .collect();
+                let md = format!(
+                    "**AI 任务**\n```ling\n任务 {}（{}）-》 {}\n```",
+                    t.name,
+                    params.join("，"),
+                    format_type_expr(&t.ret_ty)
+                );
+                return Some(json!({ "contents": { "kind": "markdown", "value": md } }));
+            }
+            TopDecl::Flow(f) if f.name == word => {
+                let params: Vec<String> = f
+                    .params
+                    .iter()
+                    .map(|p| format!("{}：{}", p.name, format_type_expr(&p.ty)))
+                    .collect();
+                let md = format!(
+                    "**流程 / 函数**\n```ling\n流程 {}（{}）-》 {}\n```",
+                    f.name,
+                    params.join("，"),
+                    format_type_expr(&f.ret_ty)
+                );
+                return Some(json!({ "contents": { "kind": "markdown", "value": md } }));
+            }
+            TopDecl::Tool(t) if t.name == word => {
+                let md = format!(
+                    "**外部工具 `{}`**\n- 来源: `{}`\n- 说明: {}",
+                    t.name,
+                    t.source,
+                    t.doc.as_deref().unwrap_or("无")
+                );
+                return Some(json!({ "contents": { "kind": "markdown", "value": md } }));
+            }
+            _ => {}
+        }
+    }
+
+    // 悬停在局部变量上时展示其推导出的结构类型
+    if let Some(s) = resolve_var_struct(&prog, &word) {
+        let fields: Vec<String> = s
+            .fields
+            .iter()
+            .map(|f| format!("- `{}`: `{}`", f.name, format_type_expr(&f.ty)))
+            .collect();
+        let md = format!("变量 **`{}`**: `结构<{}>`\n\n{}", word, s.name, fields.join("\n"));
+        return Some(json!({ "contents": { "kind": "markdown", "value": md } }));
+    }
+
+    None
+}
+
+fn compute_definition(uri: &str, source: &str, line: usize, col: usize) -> Option<Value> {
+    let word = word_at_position(source, line, col)?;
+    let prog = parse(source).ok()?;
+    let target_span: Option<Span> = prog.decls.iter().find_map(|d| match d {
+        TopDecl::Struct(s) if s.name == word => Some(s.span),
+        TopDecl::Task(t) if t.name == word => Some(t.span),
+        TopDecl::Flow(f) if f.name == word => Some(f.span),
+        TopDecl::Tool(t) if t.name == word => Some(t.span),
+        TopDecl::Model(m) if m.name == word => Some(m.span),
+        TopDecl::Policy(p) if p.name == word => Some(p.span),
+        _ => None,
+    });
+    let span = target_span?;
+    let (sl, sc) = offset_to_lsp_pos(source, span.start);
+    Some(json!({
+        "uri": uri,
+        "range": {
+            "start": { "line": sl, "character": sc },
+            "end": { "line": sl, "character": sc + word.chars().count() }
+        }
+    }))
+}
+
+fn resolve_var_struct<'a>(prog: &'a Program, var_name: &str) -> Option<&'a StructDecl> {
+    let mut structs = HashMap::new();
+    let mut ret_types: HashMap<&str, &TypeExpr> = HashMap::new();
+    for d in &prog.decls {
+        match d {
+            TopDecl::Struct(s) => {
+                structs.insert(s.name.as_str(), s);
+            }
+            TopDecl::Task(t) => {
+                ret_types.insert(t.name.as_str(), &t.ret_ty);
+            }
+            TopDecl::Flow(f) => {
+                ret_types.insert(f.name.as_str(), &f.ret_ty);
+            }
+            TopDecl::Tool(t) => {
+                if let Some(rt) = &t.ret_ty {
+                    ret_types.insert(t.name.as_str(), rt);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    for d in &prog.decls {
+        if let TopDecl::Flow(f) = d {
+            for p in &f.params {
+                if p.name == var_name {
+                    if let TypeExpr::Named(sn) = &p.ty {
+                        return structs.get(sn.as_str()).copied();
+                    }
+                }
+            }
+            if let Some(sn) = find_assigned_struct_in_stmts(&f.body, var_name, &ret_types) {
+                return structs.get(sn.as_str()).copied();
+            }
+        }
+    }
+    None
+}
+
+fn find_assigned_struct_in_stmts(
+    stmts: &[Stmt],
+    var_name: &str,
+    ret_types: &HashMap<&str, &TypeExpr>,
+) -> Option<String> {
+    for st in stmts {
+        match st {
+            Stmt::Assign { name, value, .. } if name == var_name => {
+                return infer_struct_name(value, ret_types);
+            }
+            Stmt::Parallel { bindings, .. } => {
+                for (name, value, _) in bindings {
+                    if name == var_name {
+                        return infer_struct_name(value, ret_types);
+                    }
+                }
+            }
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            }
+            | Stmt::SemanticIf {
+                then_body,
+                else_body,
+                ..
+            } => {
+                if let Some(s) = find_assigned_struct_in_stmts(then_body, var_name, ret_types) {
+                    return Some(s);
+                }
+                if let Some(eb) = else_body {
+                    if let Some(s) = find_assigned_struct_in_stmts(eb, var_name, ret_types) {
+                        return Some(s);
+                    }
+                }
+            }
+            Stmt::TryCatch {
+                try_body,
+                catch_body,
+                ..
+            } => {
+                if let Some(s) = find_assigned_struct_in_stmts(try_body, var_name, ret_types) {
+                    return Some(s);
+                }
+                if let Some(s) = find_assigned_struct_in_stmts(catch_body, var_name, ret_types) {
+                    return Some(s);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn infer_struct_name(expr: &Expr, ret_types: &HashMap<&str, &TypeExpr>) -> Option<String> {
+    match &expr.kind {
+        ExprKind::StructInit { name, .. } => Some(name.clone()),
+        ExprKind::Call { callee, .. } | ExprKind::Pipe { callee, .. } => {
+            if let Some(TypeExpr::Named(sn)) = ret_types.get(callee.as_str()) {
+                Some(sn.clone())
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn word_at_position(source: &str, line: usize, col: usize) -> Option<String> {
+    let line_text = source.lines().nth(line)?;
+    let chars: Vec<char> = line_text.chars().collect();
+    if chars.is_empty() {
+        return None;
+    }
+    let idx = col.min(chars.len().saturating_sub(1));
+    if !is_word_char(chars[idx]) {
+        return None;
+    }
+    let mut start = idx;
+    while start > 0 && is_word_char(chars[start - 1]) {
+        start -= 1;
+    }
+    let mut end = idx;
+    while end + 1 < chars.len() && is_word_char(chars[end + 1]) {
+        end += 1;
+    }
+    Some(chars[start..=end].iter().collect())
+}
+
+fn is_word_char(c: char) -> bool {
+    c == '_' || c.is_ascii_alphanumeric() || matches!(c as u32, 0x4E00..=0x9FFF | 0x3400..=0x4DBF)
+}
+
+fn offset_to_lsp_pos(source: &str, offset: usize) -> (usize, usize) {
+    let (line1, col1, _, _) = locate_line(source, offset);
+    (line1.saturating_sub(1), col1.saturating_sub(1))
+}
+
+fn format_type_expr(ty: &TypeExpr) -> String {
+    match ty {
+        TypeExpr::Void => "无".into(),
+        TypeExpr::Text => "文本".into(),
+        TypeExpr::Int => "整数".into(),
+        TypeExpr::Float => "小数".into(),
+        TypeExpr::Bool => "布尔".into(),
+        TypeExpr::Image => "图片".into(),
+        TypeExpr::File => "文件".into(),
+        TypeExpr::Named(n) => n.clone(),
+        TypeExpr::Literal(s) => format!("“{}”", s),
+        TypeExpr::IntRange { min, max } => format!("{}。。{}", min, max),
+        TypeExpr::List(inner) => format!("{}【】", format_type_expr(inner)),
+        TypeExpr::Map(k, v) => format!("映射《{}，{}》", format_type_expr(k), format_type_expr(v)),
+        TypeExpr::Optional(inner) => format!("{}？", format_type_expr(inner)),
+        TypeExpr::Union(items) => items
+            .iter()
+            .map(format_type_expr)
+            .collect::<Vec<_>>()
+            .join("、"),
+    }
+}

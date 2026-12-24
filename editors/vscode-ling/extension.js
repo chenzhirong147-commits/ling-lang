@@ -1,0 +1,429 @@
+// 零外部依赖的轻量 VS Code LSP 客户端，直连本机 `ling lsp`
+const vscode = require("vscode");
+const { spawn } = require("child_process");
+const fs = require("fs");
+const path = require("path");
+
+function resolveLingExecutable(configured) {
+  if (configured && configured !== "ling") return configured;
+  if (process.platform === "win32" && process.env.LOCALAPPDATA) {
+    const localBin = path.join(process.env.LOCALAPPDATA, "ling", "ling.exe");
+    if (fs.existsSync(localBin)) return localBin;
+  }
+  return configured || "ling";
+}
+
+class LingLspClient {
+  constructor(execPath, diagCollection) {
+    this.execPath = execPath;
+    this.diagCollection = diagCollection;
+    this.proc = null;
+    this.nextId = 1;
+    this.pending = new Map();
+    this.buf = Buffer.alloc(0);
+    this.ready = false;
+  }
+
+  start() {
+    try {
+      this.proc = spawn(this.execPath, ["lsp"], { stdio: ["pipe", "pipe", "pipe"] });
+    } catch {
+      return;
+    }
+    this.proc.on("error", () => {
+      this.ready = false;
+    });
+    this.proc.stdout.on("data", (chunk) => this._onData(chunk));
+    this.request("initialize", { processId: process.pid, rootUri: null, capabilities: {} })
+      .then(() => {
+        this.ready = true;
+        this.notify("initialized", {});
+        for (const doc of vscode.workspace.textDocuments) {
+          if (doc.languageId === "ling") this.didOpen(doc);
+        }
+      })
+      .catch(() => {});
+  }
+
+  stop() {
+    if (this.proc) {
+      try {
+        this.proc.kill();
+      } catch {}
+      this.proc = null;
+    }
+  }
+
+  _send(msg) {
+    if (!this.proc || !this.proc.stdin.writable) return;
+    const body = Buffer.from(JSON.stringify(msg), "utf8");
+    const header = Buffer.from(`Content-Length: ${body.length}\r\n\r\n`, "utf8");
+    this.proc.stdin.write(Buffer.concat([header, body]));
+  }
+
+  notify(method, params) {
+    this._send({ jsonrpc: "2.0", method, params });
+  }
+
+  request(method, params) {
+    return new Promise((resolve, reject) => {
+      if (!this.proc || !this.proc.stdin.writable) return resolve(null);
+      const id = this.nextId++;
+      this.pending.set(id, { resolve, reject });
+      this._send({ jsonrpc: "2.0", id, method, params });
+      setTimeout(() => {
+        if (this.pending.has(id)) {
+          this.pending.delete(id);
+          resolve(null);
+        }
+      }, 3000);
+    });
+  }
+
+  _onData(chunk) {
+    this.buf = Buffer.concat([this.buf, chunk]);
+    while (true) {
+      const idx = this.buf.indexOf("\r\n\r\n");
+      if (idx === -1) break;
+      const headerStr = this.buf.slice(0, idx).toString("utf8");
+      const m = /Content-Length:\s*(\d+)/i.exec(headerStr);
+      if (!m) {
+        this.buf = this.buf.slice(idx + 4);
+        continue;
+      }
+      const len = parseInt(m[1], 10);
+      if (this.buf.length < idx + 4 + len) break;
+      const bodyStr = this.buf.slice(idx + 4, idx + 4 + len).toString("utf8");
+      this.buf = this.buf.slice(idx + 4 + len);
+      try {
+        const msg = JSON.parse(bodyStr);
+        this._handleMessage(msg);
+      } catch {}
+    }
+  }
+
+  _handleMessage(msg) {
+    if (msg.id !== undefined && this.pending.has(msg.id)) {
+      const { resolve } = this.pending.get(msg.id);
+      this.pending.delete(msg.id);
+      resolve(msg.result);
+      return;
+    }
+    if (msg.method === "textDocument/publishDiagnostics" && msg.params) {
+      const uri = vscode.Uri.parse(msg.params.uri);
+      const diags = (msg.params.diagnostics || []).map((d) => {
+        const range = new vscode.Range(
+          d.range.start.line,
+          d.range.start.character,
+          d.range.end.line,
+          d.range.end.character
+        );
+        const sev =
+          d.severity === 1
+            ? vscode.DiagnosticSeverity.Error
+            : vscode.DiagnosticSeverity.Warning;
+        const vd = new vscode.Diagnostic(range, d.message, sev);
+        vd.source = "ling";
+        return vd;
+      });
+      this.diagCollection.set(uri, diags);
+    }
+  }
+
+  didOpen(doc) {
+    this.notify("textDocument/didOpen", {
+      textDocument: {
+        uri: doc.uri.toString(),
+        languageId: "ling",
+        version: doc.version,
+        text: doc.getText(),
+      },
+    });
+  }
+
+  didChange(doc) {
+    this.notify("textDocument/didChange", {
+      textDocument: { uri: doc.uri.toString(), version: doc.version },
+      contentChanges: [{ text: doc.getText() }],
+    });
+  }
+}
+
+let client = null;
+let lingTerminal = null;
+const lastArgHistory = new Map();
+
+function quoteShellArg(str) {
+  if (process.platform === "win32") {
+    return `"${String(str).replace(/"/g, '`"')}"`;
+  }
+  return `'${String(str).replace(/'/g, "'\\''")}'`;
+}
+
+function buildTerminalCommand(execPath, args) {
+  const joinedArgs = args.map(quoteShellArg).join(" ");
+  if (process.platform === "win32") {
+    const exePart = execPath.includes(" ") ? `& ${quoteShellArg(execPath)}` : execPath;
+    return joinedArgs ? `${exePart} ${joinedArgs}` : exePart;
+  }
+  return joinedArgs ? `${quoteShellArg(execPath)} ${joinedArgs}` : quoteShellArg(execPath);
+}
+
+function getOrCreateTerminal(cwd) {
+  if (lingTerminal) {
+    const alive = vscode.window.terminals.includes(lingTerminal);
+    if (!alive) lingTerminal = null;
+  }
+  if (!lingTerminal) {
+    lingTerminal = vscode.window.createTerminal({ name: "灵语 (Ling)", cwd });
+  }
+  lingTerminal.show(true);
+  return lingTerminal;
+}
+
+function findProjectCwd(filePath) {
+  const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(filePath));
+  if (folder) return folder.uri.fsPath;
+  let dir = path.dirname(filePath);
+  for (let i = 0; i < 3; i++) {
+    if (fs.existsSync(path.join(dir, ".env")) || fs.existsSync(path.join(dir, "ling.toml"))) {
+      return dir;
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return path.dirname(filePath);
+}
+
+function parseFlowsFromDocument(doc) {
+  const flows = [];
+  const text = doc.getText();
+  const lines = text.split(/\r?\n/);
+  const flowRe = /^\s*(流程|函数)\s+([\u4e00-\u9fa5_a-zA-Z][\u4e00-\u9fa5_a-zA-Z0-9]*)\s*[（(]([^）)]*)[）)]/;
+  for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
+    const m = flowRe.exec(lines[lineIdx]);
+    if (!m) continue;
+    const name = m[2];
+    const rawParams = m[3].trim();
+    const params = [];
+    if (rawParams) {
+      for (const seg of rawParams.split(/[,，]/)) {
+        const s = seg.trim();
+        if (!s) continue;
+        const hasDefault = /[=＝]/.test(s);
+        const colonSplit = s.split(/[:：]/);
+        const pname = (colonSplit[0] || "").trim();
+        const ptype = (colonSplit[1] || "文本").split(/[=＝]/)[0].trim();
+        if (pname) params.push({ name: pname, type: ptype, hasDefault });
+      }
+    }
+    flows.push({ name, params, line: lineIdx });
+  }
+  return flows;
+}
+
+async function ensureSavedLingDoc() {
+  const editor = vscode.window.activeTextEditor;
+  if (!editor || editor.document.languageId !== "ling") {
+    vscode.window.showWarningMessage("请先打开一个 .ling 文件");
+    return null;
+  }
+  if (editor.document.isUntitled) {
+    vscode.window.showWarningMessage("请先保存当前未命名文件为 .ling 后再运行");
+    return null;
+  }
+  if (editor.document.isDirty) {
+    await editor.document.save();
+  }
+  return editor.document;
+}
+
+async function runLingFlowCommand(execPath, targetOpt) {
+  const doc = await ensureSavedLingDoc();
+  if (!doc) return;
+  const filePath = doc.uri.fsPath;
+  const flows = parseFlowsFromDocument(doc);
+  let targetFlow = null;
+  if (targetOpt && targetOpt.entry) {
+    targetFlow = flows.find((f) => f.name === targetOpt.entry) || {
+      name: targetOpt.entry,
+      params: [],
+    };
+  } else if (flows.length > 0) {
+    targetFlow = flows[0];
+  }
+
+  const cliArgs = ["run", filePath];
+  if (targetFlow) {
+    cliArgs.push("--entry", targetFlow.name);
+    const requiredParams = targetFlow.params.filter((p) => !p.hasDefault);
+    for (const p of requiredParams) {
+      const histKey = `${filePath}::${targetFlow.name}::${p.name}`;
+      const val = await vscode.window.showInputBox({
+        title: `运行灵语流程：${targetFlow.name}`,
+        prompt: `请输入参数「${p.name}」（类型：${p.type}）`,
+        value: lastArgHistory.get(histKey) || "",
+        placeHolder: `输入 ${p.name} 的值，按回车运行，按 Esc 取消`,
+      });
+      if (val === undefined) return;
+      lastArgHistory.set(histKey, val);
+      cliArgs.push("--arg", val);
+    }
+  }
+
+  const cwd = findProjectCwd(filePath);
+  const term = getOrCreateTerminal(cwd);
+  term.sendText(buildTerminalCommand(execPath, cliArgs));
+}
+
+async function runLingSimpleCommand(execPath, subcmd, extraArgs = []) {
+  const doc = await ensureSavedLingDoc();
+  if (!doc) return;
+  const filePath = doc.uri.fsPath;
+  const cwd = findProjectCwd(filePath);
+  const term = getOrCreateTerminal(cwd);
+  term.sendText(buildTerminalCommand(execPath, [subcmd, filePath, ...extraArgs]));
+}
+
+function activate(context) {
+  const cfg = vscode.workspace.getConfiguration("ling");
+  const execPath = resolveLingExecutable(cfg.get("executablePath"));
+  const diags = vscode.languages.createDiagnosticCollection("ling");
+  context.subscriptions.push(diags);
+
+  client = new LingLspClient(execPath, diags);
+  client.start();
+
+  context.subscriptions.push(
+    vscode.workspace.onDidOpenTextDocument((doc) => {
+      if (doc.languageId === "ling") client.didOpen(doc);
+    }),
+    vscode.workspace.onDidChangeTextDocument((ev) => {
+      if (ev.document.languageId === "ling") client.didChange(ev.document);
+    }),
+    vscode.languages.registerCompletionItemProvider(
+      "ling",
+      {
+        async provideCompletionItems(doc, pos) {
+          const res = await client.request("textDocument/completion", {
+            textDocument: { uri: doc.uri.toString() },
+            position: { line: pos.line, character: pos.character },
+          });
+          if (!res || !res.items) return [];
+          return res.items.map((it) => {
+            const ci = new vscode.CompletionItem(
+              it.label,
+              it.kind === 5
+                ? vscode.CompletionItemKind.Field
+                : it.kind === 3
+                ? vscode.CompletionItemKind.Function
+                : it.kind === 22
+                ? vscode.CompletionItemKind.Struct
+                : vscode.CompletionItemKind.Keyword
+            );
+            if (it.detail) ci.detail = it.detail;
+            if (it.documentation) ci.documentation = new vscode.MarkdownString(it.documentation);
+            return ci;
+          });
+        },
+      },
+      ".",
+      "。",
+      ":",
+      "："
+    ),
+    vscode.languages.registerCodeLensProvider("ling", {
+      provideCodeLenses(doc) {
+        const lenses = [];
+        const flows = parseFlowsFromDocument(doc);
+        for (const f of flows) {
+          const range = new vscode.Range(f.line, 0, f.line, 0);
+          lenses.push(
+            new vscode.CodeLens(range, {
+              title: `▶ 运行 ${f.name}`,
+              command: "ling.runFile",
+              arguments: [{ entry: f.name }],
+            }),
+            new vscode.CodeLens(range, {
+              title: "🌐 启动 API",
+              command: "ling.serveFile",
+              arguments: [{ entry: f.name }],
+            })
+          );
+        }
+        const lines = doc.getText().split(/\r?\n/);
+        const testRe = /^\s*测试\s+["“]([^"”]+)["”]/;
+        for (let i = 0; i < lines.length; i++) {
+          if (testRe.test(lines[i])) {
+            const range = new vscode.Range(i, 0, i, 0);
+            lenses.push(
+              new vscode.CodeLens(range, {
+                title: "▶ 运行全部测试",
+                command: "ling.testFile",
+              })
+            );
+          }
+        }
+        return lenses;
+      },
+    }),
+    vscode.commands.registerCommand("ling.runFile", (opt) =>
+      runLingFlowCommand(execPath, opt)
+    ),
+    vscode.commands.registerCommand("ling.testFile", () =>
+      runLingSimpleCommand(execPath, "test")
+    ),
+    vscode.commands.registerCommand("ling.serveFile", (opt) => {
+      const extra = ["--watch"];
+      if (opt && opt.entry) extra.push("--entry", opt.entry);
+      return runLingSimpleCommand(execPath, "serve", extra);
+    }),
+    vscode.commands.registerCommand("ling.buildFile", () =>
+      runLingSimpleCommand(execPath, "build")
+    ),
+    vscode.commands.registerCommand("ling.openRepl", () => {
+      const editor = vscode.window.activeTextEditor;
+      const cwd =
+        editor && !editor.document.isUntitled
+          ? findProjectCwd(editor.document.uri.fsPath)
+          : undefined;
+      const term = getOrCreateTerminal(cwd);
+      term.sendText(buildTerminalCommand(execPath, ["repl"]));
+    }),
+    vscode.languages.registerHoverProvider("ling", {
+      async provideHover(doc, pos) {
+        const res = await client.request("textDocument/hover", {
+          textDocument: { uri: doc.uri.toString() },
+          position: { line: pos.line, character: pos.character },
+        });
+        if (!res || !res.contents || !res.contents.value) return null;
+        return new vscode.Hover(new vscode.MarkdownString(res.contents.value));
+      },
+    }),
+    vscode.languages.registerDefinitionProvider("ling", {
+      async provideDefinition(doc, pos) {
+        const res = await client.request("textDocument/definition", {
+          textDocument: { uri: doc.uri.toString() },
+          position: { line: pos.line, character: pos.character },
+        });
+        if (!res || !res.uri || !res.range) return null;
+        return new vscode.Location(
+          vscode.Uri.parse(res.uri),
+          new vscode.Range(
+            res.range.start.line,
+            res.range.start.character,
+            res.range.end.line,
+            res.range.end.character
+          )
+        );
+      },
+    })
+  );
+}
+
+function deactivate() {
+  if (client) client.stop();
+}
+
+module.exports = { activate, deactivate };

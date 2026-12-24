@@ -1,0 +1,10 @@
+/target
+/dist
+/release
+/.ling-cache
+/.ling-sessions
+**/*.rs.bk
+*.pdb
+*.old*
+.env
+.env.local

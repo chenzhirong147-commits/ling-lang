@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run workspace unit tests
+        run: cargo test --workspace
+      - name: Check all examples (pure Chinese mode)
+        run: |
+          cargo run -p ling-cli -- check examples/01_你好灵语.ling
+          cargo run -p ling-cli -- check examples/02_工单分类.ling
+          cargo run -p ling-cli -- check examples/03_售后流程编排.ling
+          cargo run -p ling-cli -- check examples/04_回归测试示例.ling
+          cargo run -p ling-cli -- check examples/05_并行与外部工具.ling
+          cargo run -p ling-cli -- check examples/06_循环与模块引入.ling
+          cargo run -p ling-cli -- check examples/07_智能体自主调工具与MCP.ling
+          cargo run -p ling-cli -- check examples/08_纯中文键盘零切换.ling
+          cargo run -p ling-cli -- check examples/09_异常捕获与枚举匹配.ling
+          cargo run -p ling-cli -- check examples/10_v04全特性综合演练.ling
+          cargo run -p ling-cli -- check examples/11_v05并发RAG与MCP全特性.ling
+      - name: Run native JIT tests
+        run: |
+          cargo run -p ling-cli -- test examples/06_循环与模块引入.ling
+          cargo run -p ling-cli -- test examples/09_异常捕获与枚举匹配.ling
+          cargo run -p ling-cli -- test examples/10_v04全特性综合演练.ling
+          cargo run -p ling-cli -- test examples/11_v05并发RAG与MCP全特性.ling
+          cargo run -p ling-cli -- test examples/04_回归测试示例.ling --mock

@@ -1,0 +1,16 @@
+[package]
+name = "ling-rt"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["rlib", "staticlib"]
+
+[dependencies]
+ling-ast = { workspace = true }
+ling-mir = { workspace = true }
+ling-sap = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+regex = { workspace = true }

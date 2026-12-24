@@ -1,0 +1,9 @@
+[package]
+name = "ling-ast"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ling-span = { workspace = true }
+serde = { workspace = true }

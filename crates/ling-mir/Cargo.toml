@@ -1,0 +1,11 @@
+[package]
+name = "ling-mir"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ling-span = { workspace = true }
+ling-ast = { workspace = true }
+ling-sema = { workspace = true }
+serde = { workspace = true }

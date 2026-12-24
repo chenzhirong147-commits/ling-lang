@@ -1,0 +1,131 @@
+{
+  "name": "ling-lang",
+  "displayName": "灵语 (Ling) AI 编程语言",
+  "description": "灵语 (.ling) 强类型中文原生 AI 编程语言：语法高亮、一键运行/测试/API服务、CodeLens 与原生 LSP",
+  "version": "0.5.0",
+  "publisher": "ling-lang",
+  "engines": { "vscode": "^1.75.0" },
+  "categories": ["Programming Languages", "Snippets", "Linters"],
+  "activationEvents": ["onLanguage:ling"],
+  "main": "./extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": true
+    }
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "ling",
+        "aliases": ["Ling", "灵语"],
+        "extensions": [".ling"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "ling",
+        "scopeName": "source.ling",
+        "path": "./syntaxes/ling.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "ling",
+        "path": "./snippets/ling.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "ling.runFile",
+        "title": "灵语：运行当前文件",
+        "icon": "$(play)"
+      },
+      {
+        "command": "ling.testFile",
+        "title": "灵语：运行当前文件测试",
+        "icon": "$(beaker)"
+      },
+      {
+        "command": "ling.serveFile",
+        "title": "灵语：启动 API 服务 (ling serve)",
+        "icon": "$(globe)"
+      },
+      {
+        "command": "ling.buildFile",
+        "title": "灵语：编译为独立可执行文件 (ling build)",
+        "icon": "$(package)"
+      },
+      {
+        "command": "ling.openRepl",
+        "title": "灵语：打开交互式终端 (ling repl)",
+        "icon": "$(terminal)"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "ling.runFile",
+          "when": "resourceLangId == ling",
+          "group": "navigation@1"
+        },
+        {
+          "command": "ling.testFile",
+          "when": "resourceLangId == ling",
+          "group": "navigation@2"
+        },
+        {
+          "command": "ling.serveFile",
+          "when": "resourceLangId == ling",
+          "group": "navigation@3"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "ling.runFile",
+          "when": "resourceLangId == ling",
+          "group": "ling@1"
+        },
+        {
+          "command": "ling.testFile",
+          "when": "resourceLangId == ling",
+          "group": "ling@2"
+        },
+        {
+          "command": "ling.serveFile",
+          "when": "resourceLangId == ling",
+          "group": "ling@3"
+        },
+        {
+          "command": "ling.buildFile",
+          "when": "resourceLangId == ling",
+          "group": "ling@4"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "ling.runFile",
+        "key": "ctrl+alt+n",
+        "when": "editorLangId == ling"
+      }
+    ],
+    "configuration": {
+      "title": "灵语 (Ling)",
+      "properties": {
+        "ling.executablePath": {
+          "type": "string",
+          "default": "ling",
+          "description": "ling 编译器可执行文件路径（用于启动 ling lsp 语言服务器）"
+        }
+      }
+    },
+    "configurationDefaults": {
+      "[ling]": {
+        "editor.unicodeHighlight.nonBasicASCII": false,
+        "editor.unicodeHighlight.ambiguousCharacters": false,
+        "editor.unicodeHighlight.invisibleCharacters": false
+      }
+    }
+  }
+}

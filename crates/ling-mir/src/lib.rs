@@ -1,0 +1,1636 @@
+use ling_ast::*;
+use ling_sema::SemaInfo;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::fmt;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MirModule {
+    pub models: HashMap<String, ModelMeta>,
+    pub policies: HashMap<String, PolicyMeta>,
+    pub structs: HashMap<String, StructMeta>,
+    pub tasks: HashMap<String, TaskMeta>,
+    pub tools: HashMap<String, ToolMeta>,
+    pub functions: Vec<MirFunc>,
+    pub tests: Vec<TestMeta>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelMeta {
+    pub name: String,
+    pub driver: String,
+    pub base_url: String,
+    pub model_name: String,
+    pub api_key_env: Option<String>,
+    pub api_key_literal: Option<String>,
+    pub temperature: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PolicyMeta {
+    pub name: String,
+    pub order: Vec<String>,
+    pub retries: u32,
+    pub timeout_secs: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StructMeta {
+    pub name: String,
+    pub doc: Option<String>,
+    pub fields: Vec<FieldMeta>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FieldMeta {
+    pub name: String,
+    pub doc: Option<String>,
+    pub ty: TypeExpr,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolMeta {
+    pub name: String,
+    pub doc: Option<String>,
+    pub params: Vec<String>,
+    pub param_types: Vec<TypeExpr>,
+    pub ret_ty: Option<TypeExpr>,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TaskMeta {
+    pub name: String,
+    pub params: Vec<String>,
+    pub param_types: Vec<TypeExpr>,
+    pub ret_ty: TypeExpr,
+    pub use_target: Option<String>,
+    pub role: Option<String>,
+    pub prompt: String,
+    pub allowed_tools: Vec<String>,
+    pub confirm_tools: Vec<String>,
+    pub max_steps: u32,
+    pub max_tokens: Option<u64>,
+    pub session_window: usize,
+    pub stream: bool,
+    pub session: bool,
+    pub retries: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TestMeta {
+    pub name: String,
+    pub func_name: String,
+}
+
+pub type Reg = u32;
+pub type BlockId = u32;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MirFunc {
+    pub name: String,
+    pub params: Vec<String>,
+    pub num_regs: u32,
+    pub blocks: Vec<BasicBlock>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BasicBlock {
+    pub id: BlockId,
+    pub insts: Vec<MirInst>,
+    pub terminator: Terminator,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ParallelKind {
+    Task,
+    Tool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ParallelItem {
+    pub dst: Reg,
+    pub kind: ParallelKind,
+    pub name: String,
+    pub args: Vec<(Option<String>, Reg)>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum MirInst {
+    ConstInt { dst: Reg, value: i64 },
+    ConstFloat { dst: Reg, value: f64 },
+    ConstBool { dst: Reg, value: bool },
+    ConstNull { dst: Reg },
+    ConstStr { dst: Reg, value: String },
+    Copy { dst: Reg, src: Reg },
+    ListNew { dst: Reg, items: Vec<Reg> },
+    MapNew { dst: Reg, pairs: Vec<(Reg, Reg)> },
+    StructNew {
+        dst: Reg,
+        name: String,
+        fields: Vec<(String, Reg)>,
+    },
+    IndexGet { dst: Reg, target: Reg, index: Reg },
+    IndexSet { target: Reg, index: Reg, value: Reg },
+    FieldSet {
+        object: Reg,
+        field: String,
+        value: Reg,
+    },
+    Throw { value: Reg },
+    TryEnter,
+    TryExit,
+    TryTakeErr { dst: Reg },
+    Unary { dst: Reg, op: UnaryOp, src: Reg },
+    Binary {
+        dst: Reg,
+        op: BinOp,
+        left: Reg,
+        right: Reg,
+    },
+    FieldGet {
+        dst: Reg,
+        object: Reg,
+        field: String,
+    },
+    InvokeTask {
+        dst: Reg,
+        task_name: String,
+        args: Vec<(Option<String>, Reg)>,
+    },
+    CallFlow {
+        dst: Reg,
+        flow_name: String,
+        args: Vec<Reg>,
+    },
+    CallTool {
+        dst: Reg,
+        tool_name: String,
+        args: Vec<(Option<String>, Reg)>,
+    },
+    CallBuiltin {
+        dst: Reg,
+        name: String,
+        args: Vec<Reg>,
+    },
+    ParallelInvoke {
+        items: Vec<ParallelItem>,
+    },
+    ParallelMap {
+        dst: Reg,
+        func_name: String,
+        iterable: Reg,
+        concurrency: Reg,
+        captures: Vec<Reg>,
+        has_kv: bool,
+    },
+    SemanticCheck {
+        dst: Reg,
+        target: Reg,
+        condition: String,
+    },
+    Assert {
+        cond: Reg,
+        message: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum Terminator {
+    Jump { target: BlockId },
+    Branch {
+        cond: Reg,
+        then_bb: BlockId,
+        else_bb: BlockId,
+    },
+    Return { value: Reg },
+}
+
+pub fn lower(program: &Program, sema: &SemaInfo) -> MirModule {
+    let mut module = MirModule {
+        models: HashMap::new(),
+        policies: HashMap::new(),
+        structs: HashMap::new(),
+        tasks: HashMap::new(),
+        tools: HashMap::new(),
+        functions: Vec::new(),
+        tests: Vec::new(),
+    };
+
+    let top_consts: Vec<&ConstDecl> = program
+        .decls
+        .iter()
+        .filter_map(|d| match d {
+            TopDecl::Const(c) => Some(c),
+            _ => None,
+        })
+        .collect();
+    let mut extra_funcs: Vec<MirFunc> = Vec::new();
+    let mut par_counter: usize = 0;
+
+    for decl in &program.decls {
+        match decl {
+            TopDecl::Import(_) | TopDecl::TypeAlias(_) | TopDecl::Const(_) => {}
+            TopDecl::Model(m) => {
+                let mut meta = ModelMeta {
+                    name: m.name.clone(),
+                    driver: "openai-compatible".into(),
+                    base_url: "https://api.deepseek.com/v1".into(),
+                    model_name: "deepseek-chat".into(),
+                    api_key_env: None,
+                    api_key_literal: None,
+                    temperature: None,
+                };
+                for kv in &m.props {
+                    match kv.key.as_str() {
+                        "驱动" => {
+                            if let ExprKind::String(s) = &kv.value.kind {
+                                meta.driver = s.clone();
+                            }
+                        }
+                        "地址" => {
+                            if let ExprKind::String(s) = &kv.value.kind {
+                                meta.base_url = s.clone();
+                            }
+                        }
+                        "名称" => {
+                            if let ExprKind::String(s) = &kv.value.kind {
+                                meta.model_name = s.clone();
+                            }
+                        }
+                        "密钥" => match &kv.value.kind {
+                            ExprKind::Env { key } => meta.api_key_env = Some(key.clone()),
+                            ExprKind::String(s) => meta.api_key_literal = Some(s.clone()),
+                            _ => {}
+                        },
+                        "温度" => match &kv.value.kind {
+                            ExprKind::Float(f) => meta.temperature = Some(*f),
+                            ExprKind::Int(i) => meta.temperature = Some(*i as f64),
+                            _ => {}
+                        },
+                        _ => {}
+                    }
+                }
+                module.models.insert(meta.name.clone(), meta);
+            }
+            TopDecl::Policy(p) => {
+                let mut meta = PolicyMeta {
+                    name: p.name.clone(),
+                    order: Vec::new(),
+                    retries: 2,
+                    timeout_secs: 30,
+                };
+                for kv in &p.props {
+                    match kv.key.as_str() {
+                        "顺序" => {
+                            if let ExprKind::List(items) = &kv.value.kind {
+                                for it in items {
+                                    if let ExprKind::Ident(n) = &it.kind {
+                                        meta.order.push(n.clone());
+                                    }
+                                }
+                            }
+                        }
+                        "重试" => {
+                            if let ExprKind::Int(i) = &kv.value.kind {
+                                meta.retries = (*i).max(0) as u32;
+                            }
+                        }
+                        "超时" => {
+                            if let ExprKind::Int(i) = &kv.value.kind {
+                                meta.timeout_secs = (*i).max(1) as u64;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                module.policies.insert(meta.name.clone(), meta);
+            }
+            TopDecl::Struct(s) => {
+                module.structs.insert(
+                    s.name.clone(),
+                    StructMeta {
+                        name: s.name.clone(),
+                        doc: s.doc.clone(),
+                        fields: s
+                            .fields
+                            .iter()
+                            .map(|f| FieldMeta {
+                                name: f.name.clone(),
+                                doc: f.doc.clone(),
+                                ty: sema.resolve_type(&f.ty),
+                            })
+                            .collect(),
+                    },
+                );
+            }
+            TopDecl::Tool(t) => {
+                module.tools.insert(
+                    t.name.clone(),
+                    ToolMeta {
+                        name: t.name.clone(),
+                        doc: t.doc.clone(),
+                        params: t.params.iter().map(|p| p.name.clone()).collect(),
+                        param_types: t.params.iter().map(|p| sema.resolve_type(&p.ty)).collect(),
+                        ret_ty: t.ret_ty.as_ref().map(|rt| sema.resolve_type(rt)),
+                        source: t.source.clone(),
+                    },
+                );
+            }
+            TopDecl::Task(t) => {
+                let mut meta = TaskMeta {
+                    name: t.name.clone(),
+                    params: t.params.iter().map(|p| p.name.clone()).collect(),
+                    param_types: t.params.iter().map(|p| sema.resolve_type(&p.ty)).collect(),
+                    ret_ty: sema.resolve_type(&t.ret_ty),
+                    use_target: None,
+                    role: None,
+                    prompt: String::new(),
+                    allowed_tools: Vec::new(),
+                    confirm_tools: Vec::new(),
+                    max_steps: 5,
+                    max_tokens: None,
+                    session_window: 12,
+                    stream: false,
+                    session: false,
+                    retries: 2,
+                };
+                for kv in &t.props {
+                    match kv.key.as_str() {
+                        "使用" => {
+                            if let ExprKind::Ident(s) = &kv.value.kind {
+                                meta.use_target = Some(s.clone());
+                            }
+                        }
+                        "角色" => {
+                            if let ExprKind::String(s) = &kv.value.kind {
+                                meta.role = Some(s.clone());
+                            }
+                        }
+                        "提示" => {
+                            if let ExprKind::String(s) = &kv.value.kind {
+                                meta.prompt = s.clone();
+                            }
+                        }
+                        "允许工具" => {
+                            if let ExprKind::List(items) = &kv.value.kind {
+                                for it in items {
+                                    if let ExprKind::Ident(tn) = &it.kind {
+                                        meta.allowed_tools.push(tn.clone());
+                                    }
+                                }
+                            }
+                        }
+                        "需确认工具" => {
+                            if let ExprKind::List(items) = &kv.value.kind {
+                                for it in items {
+                                    if let ExprKind::Ident(tn) = &it.kind {
+                                        meta.confirm_tools.push(tn.clone());
+                                    }
+                                }
+                            }
+                        }
+                        "最大步数" => {
+                            if let ExprKind::Int(i) = kv.value.kind {
+                                meta.max_steps = i.max(1) as u32;
+                            }
+                        }
+                        "预算" => {
+                            if let ExprKind::Int(i) = kv.value.kind {
+                                meta.max_tokens = Some(i.max(1) as u64);
+                            }
+                        }
+                        "会话窗口" => {
+                            if let ExprKind::Int(i) = kv.value.kind {
+                                meta.session_window = i.max(1) as usize;
+                            }
+                        }
+                        "流式" => {
+                            if let ExprKind::Bool(b) = kv.value.kind {
+                                meta.stream = b;
+                            }
+                        }
+                        "会话" => {
+                            if let ExprKind::Bool(b) = kv.value.kind {
+                                meta.session = b;
+                            }
+                        }
+                        "重试" => {
+                            if let ExprKind::Int(i) = &kv.value.kind {
+                                meta.retries = (*i).max(0) as u32;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                module.tasks.insert(meta.name.clone(), meta);
+            }
+            TopDecl::Flow(f) => {
+                let mut builder = FuncBuilder::new(
+                    f.name.clone(),
+                    f.params.iter().map(|p| p.name.clone()).collect(),
+                    sema,
+                    &mut extra_funcs,
+                    &mut par_counter,
+                );
+                builder.init_top_consts(&top_consts);
+                builder.lower_stmts(&f.body);
+                module.functions.push(builder.finish());
+            }
+            TopDecl::Test(t) => {
+                let func_name = format!("__test_{}", module.tests.len());
+                let mut builder = FuncBuilder::new(
+                    func_name.clone(),
+                    Vec::new(),
+                    sema,
+                    &mut extra_funcs,
+                    &mut par_counter,
+                );
+                builder.init_top_consts(&top_consts);
+                let result_reg = builder.lower_expr(&t.input);
+                builder.vars.insert("结果".to_string(), result_reg);
+                for (idx, a) in t.assertions.iter().enumerate() {
+                    match a {
+                        AssertStmt::Expr { expr, .. } => {
+                            let cond = builder.lower_expr(expr);
+                            builder.emit(MirInst::Assert {
+                                cond,
+                                message: format!("测试 '{}' 第 {} 条断言失败", t.name, idx + 1),
+                            });
+                        }
+                        AssertStmt::Semantic {
+                            target, condition, ..
+                        } => {
+                            let tgt = builder.lower_expr(target);
+                            let cond = builder.alloc_reg();
+                            builder.emit(MirInst::SemanticCheck {
+                                dst: cond,
+                                target: tgt,
+                                condition: condition.clone(),
+                            });
+                            builder.emit(MirInst::Assert {
+                                cond,
+                                message: format!(
+                                    "测试 '{}' 第 {} 条语义断言失败（条件: {}）",
+                                    t.name,
+                                    idx + 1,
+                                    condition
+                                ),
+                            });
+                        }
+                    }
+                }
+                let ok_reg = builder.alloc_reg();
+                builder.emit(MirInst::ConstBool {
+                    dst: ok_reg,
+                    value: true,
+                });
+                builder.terminate(Terminator::Return { value: ok_reg });
+                module.functions.push(builder.finish());
+                module.tests.push(TestMeta {
+                    name: t.name.clone(),
+                    func_name,
+                });
+            }
+        }
+    }
+
+    module.functions.extend(extra_funcs);
+    module
+}
+
+struct LoopTargets {
+    continue_bb: BlockId,
+    break_bb: BlockId,
+}
+
+struct FuncBuilder<'a> {
+    name: String,
+    params: Vec<String>,
+    next_reg: Reg,
+    vars: HashMap<String, Reg>,
+    blocks: Vec<BasicBlock>,
+    cur_bb: BlockId,
+    terminated: bool,
+    loop_stack: Vec<LoopTargets>,
+    sema: &'a SemaInfo,
+    extra_funcs: &'a mut Vec<MirFunc>,
+    par_counter: &'a mut usize,
+}
+
+impl<'a> FuncBuilder<'a> {
+    fn new(
+        name: String,
+        params: Vec<String>,
+        sema: &'a SemaInfo,
+        extra_funcs: &'a mut Vec<MirFunc>,
+        par_counter: &'a mut usize,
+    ) -> Self {
+        let mut vars = HashMap::new();
+        let mut next_reg = 0;
+        for p in &params {
+            vars.insert(p.clone(), next_reg);
+            next_reg += 1;
+        }
+        let entry = BasicBlock {
+            id: 0,
+            insts: Vec::new(),
+            terminator: Terminator::Return { value: 0 },
+        };
+        Self {
+            name,
+            params,
+            next_reg,
+            vars,
+            blocks: vec![entry],
+            cur_bb: 0,
+            terminated: false,
+            loop_stack: Vec::new(),
+            sema,
+            extra_funcs,
+            par_counter,
+        }
+    }
+
+    fn alloc_reg(&mut self) -> Reg {
+        let r = self.next_reg;
+        self.next_reg += 1;
+        r
+    }
+
+    fn new_block(&mut self) -> BlockId {
+        let id = self.blocks.len() as BlockId;
+        self.blocks.push(BasicBlock {
+            id,
+            insts: Vec::new(),
+            terminator: Terminator::Return { value: 0 },
+        });
+        id
+    }
+
+    fn switch_to(&mut self, bb: BlockId) {
+        self.cur_bb = bb;
+        self.terminated = false;
+    }
+
+    fn emit(&mut self, inst: MirInst) {
+        if !self.terminated {
+            self.blocks[self.cur_bb as usize].insts.push(inst);
+        }
+    }
+
+    fn terminate(&mut self, term: Terminator) {
+        if !self.terminated {
+            self.blocks[self.cur_bb as usize].terminator = term;
+            self.terminated = true;
+        }
+    }
+
+    fn init_top_consts(&mut self, consts: &[&ConstDecl]) {
+        for c in consts {
+            if !self.vars.contains_key(&c.name) {
+                let v = self.lower_expr(&c.value);
+                let slot = self.alloc_reg();
+                self.emit(MirInst::Copy { dst: slot, src: v });
+                self.vars.insert(c.name.clone(), slot);
+            }
+        }
+    }
+
+    fn lower_stmts(&mut self, stmts: &[Stmt]) {
+        for stmt in stmts {
+            if self.terminated {
+                break;
+            }
+            match stmt {
+                Stmt::Const { name, value, .. } | Stmt::Assign { name, value, .. } => {
+                    let v = self.lower_expr(value);
+                    if let Some(&existing) = self.vars.get(name) {
+                        self.emit(MirInst::Copy {
+                            dst: existing,
+                            src: v,
+                        });
+                    } else {
+                        let slot = self.alloc_reg();
+                        self.emit(MirInst::Copy { dst: slot, src: v });
+                        self.vars.insert(name.clone(), slot);
+                    }
+                }
+                Stmt::FieldAssign {
+                    target,
+                    field,
+                    value,
+                    ..
+                } => {
+                    let obj = self.lower_expr(target);
+                    let val = self.lower_expr(value);
+                    self.emit(MirInst::FieldSet {
+                        object: obj,
+                        field: field.clone(),
+                        value: val,
+                    });
+                }
+                Stmt::IndexAssign {
+                    target,
+                    index,
+                    value,
+                    ..
+                } => {
+                    let t = self.lower_expr(target);
+                    let i = self.lower_expr(index);
+                    let v = self.lower_expr(value);
+                    self.emit(MirInst::IndexSet {
+                        target: t,
+                        index: i,
+                        value: v,
+                    });
+                }
+                Stmt::Throw { value, .. } => {
+                    let v = self.lower_expr(value);
+                    self.emit(MirInst::Throw { value: v });
+                }
+                Stmt::TryCatch {
+                    try_body,
+                    err_var,
+                    catch_body,
+                    ..
+                } => {
+                    self.emit(MirInst::TryEnter);
+                    self.lower_stmts(try_body);
+                    if !self.terminated {
+                        let err_reg = self.alloc_reg();
+                        self.emit(MirInst::TryTakeErr { dst: err_reg });
+                        self.emit(MirInst::TryExit);
+                        let catch_bb = self.new_block();
+                        let merge_bb = self.new_block();
+                        self.terminate(Terminator::Branch {
+                            cond: err_reg,
+                            then_bb: catch_bb,
+                            else_bb: merge_bb,
+                        });
+
+                        self.switch_to(catch_bb);
+                        let err_slot = if let Some(&existing) = self.vars.get(err_var) {
+                            existing
+                        } else {
+                            let r = self.alloc_reg();
+                            self.vars.insert(err_var.clone(), r);
+                            r
+                        };
+                        self.emit(MirInst::Copy {
+                            dst: err_slot,
+                            src: err_reg,
+                        });
+                        self.lower_stmts(catch_body);
+                        if !self.terminated {
+                            self.terminate(Terminator::Jump { target: merge_bb });
+                        }
+                        self.switch_to(merge_bb);
+                    } else {
+                        self.emit(MirInst::TryExit);
+                    }
+                }
+                Stmt::Match { target, arms, .. } => {
+                    let tgt_reg = self.lower_expr(target);
+                    let merge_bb = self.new_block();
+                    let mut any_falls = false;
+
+                    for (idx, arm) in arms.iter().enumerate() {
+                        let is_last = idx + 1 == arms.len();
+                        if let Some(pat) = &arm.pattern {
+                            let pat_reg = self.lower_expr(pat);
+                            let eq_reg = self.alloc_reg();
+                            self.emit(MirInst::Binary {
+                                dst: eq_reg,
+                                op: BinOp::Eq,
+                                left: tgt_reg,
+                                right: pat_reg,
+                            });
+                            let arm_bb = self.new_block();
+                            let next_bb = if is_last { merge_bb } else { self.new_block() };
+                            self.terminate(Terminator::Branch {
+                                cond: eq_reg,
+                                then_bb: arm_bb,
+                                else_bb: next_bb,
+                            });
+                            self.switch_to(arm_bb);
+                            self.lower_stmts(&arm.body);
+                            if !self.terminated {
+                                any_falls = true;
+                                self.terminate(Terminator::Jump { target: merge_bb });
+                            }
+                            if !is_last {
+                                self.switch_to(next_bb);
+                            } else {
+                                any_falls = true;
+                            }
+                        } else {
+                            // `默认` 分支直接执行
+                            self.lower_stmts(&arm.body);
+                            if !self.terminated {
+                                any_falls = true;
+                                self.terminate(Terminator::Jump { target: merge_bb });
+                            }
+                            break;
+                        }
+                    }
+
+                    self.switch_to(merge_bb);
+                    if !any_falls {
+                        let null_r = self.alloc_reg();
+                        self.emit(MirInst::ConstNull { dst: null_r });
+                        self.terminate(Terminator::Return { value: null_r });
+                    }
+                }
+                Stmt::If {
+                    cond,
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    let cond_reg = self.lower_expr(cond);
+                    let then_bb = self.new_block();
+                    let else_bb = self.new_block();
+                    let merge_bb = self.new_block();
+                    self.terminate(Terminator::Branch {
+                        cond: cond_reg,
+                        then_bb,
+                        else_bb,
+                    });
+
+                    self.switch_to(then_bb);
+                    self.lower_stmts(then_body);
+                    let then_falls = !self.terminated;
+                    if then_falls {
+                        self.terminate(Terminator::Jump { target: merge_bb });
+                    }
+
+                    self.switch_to(else_bb);
+                    if let Some(eb) = else_body {
+                        self.lower_stmts(eb);
+                    }
+                    let else_falls = !self.terminated;
+                    if else_falls {
+                        self.terminate(Terminator::Jump { target: merge_bb });
+                    }
+
+                    self.switch_to(merge_bb);
+                    if !then_falls && !else_falls {
+                        let null_r = self.alloc_reg();
+                        self.emit(MirInst::ConstNull { dst: null_r });
+                        self.terminate(Terminator::Return { value: null_r });
+                    }
+                }
+                Stmt::SemanticIf {
+                    target,
+                    condition,
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    let target_reg = self.lower_expr(target);
+                    let cond_reg = self.alloc_reg();
+                    self.emit(MirInst::SemanticCheck {
+                        dst: cond_reg,
+                        target: target_reg,
+                        condition: condition.clone(),
+                    });
+
+                    let then_bb = self.new_block();
+                    let else_bb = self.new_block();
+                    let merge_bb = self.new_block();
+                    self.terminate(Terminator::Branch {
+                        cond: cond_reg,
+                        then_bb,
+                        else_bb,
+                    });
+
+                    self.switch_to(then_bb);
+                    self.lower_stmts(then_body);
+                    let then_falls = !self.terminated;
+                    if then_falls {
+                        self.terminate(Terminator::Jump { target: merge_bb });
+                    }
+
+                    self.switch_to(else_bb);
+                    if let Some(eb) = else_body {
+                        self.lower_stmts(eb);
+                    }
+                    let else_falls = !self.terminated;
+                    if else_falls {
+                        self.terminate(Terminator::Jump { target: merge_bb });
+                    }
+
+                    self.switch_to(merge_bb);
+                    if !then_falls && !else_falls {
+                        let null_r = self.alloc_reg();
+                        self.emit(MirInst::ConstNull { dst: null_r });
+                        self.terminate(Terminator::Return { value: null_r });
+                    }
+                }
+                Stmt::ForIn {
+                    item,
+                    val_item,
+                    iterable,
+                    body,
+                    ..
+                } => {
+                    // 支持列表、区间(0..10)、映射字典遍历（单变量 / 双变量 键,值）
+                    let list_reg = self.lower_expr(iterable);
+                    let len_reg = self.alloc_reg();
+                    self.emit(MirInst::CallBuiltin {
+                        dst: len_reg,
+                        name: "长度".into(),
+                        args: vec![list_reg],
+                    });
+                    let idx_reg = self.alloc_reg();
+                    self.emit(MirInst::ConstInt {
+                        dst: idx_reg,
+                        value: 0,
+                    });
+                    let one_reg = self.alloc_reg();
+                    self.emit(MirInst::ConstInt {
+                        dst: one_reg,
+                        value: 1,
+                    });
+                    let item_slot = if let Some(&existing) = self.vars.get(item) {
+                        existing
+                    } else {
+                        let r = self.alloc_reg();
+                        self.vars.insert(item.clone(), r);
+                        r
+                    };
+                    let val_slot = val_item.as_ref().map(|vn| {
+                        if let Some(&existing) = self.vars.get(vn) {
+                            existing
+                        } else {
+                            let r = self.alloc_reg();
+                            self.vars.insert(vn.clone(), r);
+                            r
+                        }
+                    });
+
+                    let header_bb = self.new_block();
+                    let body_bb = self.new_block();
+                    let step_bb = self.new_block();
+                    let exit_bb = self.new_block();
+
+                    self.terminate(Terminator::Jump { target: header_bb });
+
+                    // header: cmp = idx < len
+                    self.switch_to(header_bb);
+                    let cmp_reg = self.alloc_reg();
+                    self.emit(MirInst::Binary {
+                        dst: cmp_reg,
+                        op: BinOp::Lt,
+                        left: idx_reg,
+                        right: len_reg,
+                    });
+                    self.terminate(Terminator::Branch {
+                        cond: cmp_reg,
+                        then_bb: body_bb,
+                        else_bb: exit_bb,
+                    });
+
+                    // body
+                    self.switch_to(body_bb);
+                    if let Some(vs) = val_slot {
+                        let k_reg = self.alloc_reg();
+                        self.emit(MirInst::CallBuiltin {
+                            dst: k_reg,
+                            name: "__iter_key".into(),
+                            args: vec![list_reg, idx_reg],
+                        });
+                        self.emit(MirInst::Copy {
+                            dst: item_slot,
+                            src: k_reg,
+                        });
+                        let v_reg = self.alloc_reg();
+                        self.emit(MirInst::CallBuiltin {
+                            dst: v_reg,
+                            name: "__iter_val".into(),
+                            args: vec![list_reg, idx_reg],
+                        });
+                        self.emit(MirInst::Copy {
+                            dst: vs,
+                            src: v_reg,
+                        });
+                    } else {
+                        let elem_reg = self.alloc_reg();
+                        self.emit(MirInst::CallBuiltin {
+                            dst: elem_reg,
+                            name: "__iter_item".into(),
+                            args: vec![list_reg, idx_reg],
+                        });
+                        self.emit(MirInst::Copy {
+                            dst: item_slot,
+                            src: elem_reg,
+                        });
+                    }
+                    self.loop_stack.push(LoopTargets {
+                        continue_bb: step_bb,
+                        break_bb: exit_bb,
+                    });
+                    self.lower_stmts(body);
+                    self.loop_stack.pop();
+                    if !self.terminated {
+                        self.terminate(Terminator::Jump { target: step_bb });
+                    }
+
+                    // step: idx = idx + 1 -> header
+                    self.switch_to(step_bb);
+                    let next_idx = self.alloc_reg();
+                    self.emit(MirInst::Binary {
+                        dst: next_idx,
+                        op: BinOp::Add,
+                        left: idx_reg,
+                        right: one_reg,
+                    });
+                    self.emit(MirInst::Copy {
+                        dst: idx_reg,
+                        src: next_idx,
+                    });
+                    self.terminate(Terminator::Jump { target: header_bb });
+
+                    self.switch_to(exit_bb);
+                }
+                Stmt::While {
+                    cond,
+                    max_iters,
+                    body,
+                    ..
+                } => {
+                    let counter_reg = self.alloc_reg();
+                    self.emit(MirInst::ConstInt {
+                        dst: counter_reg,
+                        value: 0,
+                    });
+                    let one_reg = self.alloc_reg();
+                    self.emit(MirInst::ConstInt {
+                        dst: one_reg,
+                        value: 1,
+                    });
+                    let limit_reg = max_iters.map(|n| {
+                        let r = self.alloc_reg();
+                        self.emit(MirInst::ConstInt { dst: r, value: n });
+                        r
+                    });
+
+                    let header_bb = self.new_block();
+                    let body_bb = self.new_block();
+                    let step_bb = self.new_block();
+                    let exit_bb = self.new_block();
+
+                    self.terminate(Terminator::Jump { target: header_bb });
+
+                    self.switch_to(header_bb);
+                    let cond_reg = if let Some(lim) = limit_reg {
+                        let bound_ok = self.alloc_reg();
+                        self.emit(MirInst::Binary {
+                            dst: bound_ok,
+                            op: BinOp::Lt,
+                            left: counter_reg,
+                            right: lim,
+                        });
+                        let user_cond = self.lower_expr(cond);
+                        let both = self.alloc_reg();
+                        self.emit(MirInst::Binary {
+                            dst: both,
+                            op: BinOp::And,
+                            left: bound_ok,
+                            right: user_cond,
+                        });
+                        both
+                    } else {
+                        self.lower_expr(cond)
+                    };
+                    self.terminate(Terminator::Branch {
+                        cond: cond_reg,
+                        then_bb: body_bb,
+                        else_bb: exit_bb,
+                    });
+
+                    self.switch_to(body_bb);
+                    self.loop_stack.push(LoopTargets {
+                        continue_bb: step_bb,
+                        break_bb: exit_bb,
+                    });
+                    self.lower_stmts(body);
+                    self.loop_stack.pop();
+                    if !self.terminated {
+                        self.terminate(Terminator::Jump { target: step_bb });
+                    }
+
+                    self.switch_to(step_bb);
+                    let next_c = self.alloc_reg();
+                    self.emit(MirInst::Binary {
+                        dst: next_c,
+                        op: BinOp::Add,
+                        left: counter_reg,
+                        right: one_reg,
+                    });
+                    self.emit(MirInst::Copy {
+                        dst: counter_reg,
+                        src: next_c,
+                    });
+                    self.terminate(Terminator::Jump { target: header_bb });
+
+                    self.switch_to(exit_bb);
+                }
+                Stmt::Break { .. } => {
+                    if let Some(t) = self.loop_stack.last() {
+                        self.terminate(Terminator::Jump { target: t.break_bb });
+                    }
+                }
+                Stmt::Continue { .. } => {
+                    if let Some(t) = self.loop_stack.last() {
+                        self.terminate(Terminator::Jump {
+                            target: t.continue_bb,
+                        });
+                    }
+                }
+                Stmt::Parallel { bindings, .. } => {
+                    let mut par_items = Vec::new();
+                    let mut fallback_bindings = Vec::new();
+
+                    for (name, expr, _) in bindings {
+                        let slot = if let Some(&existing) = self.vars.get(name) {
+                            existing
+                        } else {
+                            let r = self.alloc_reg();
+                            self.vars.insert(name.clone(), r);
+                            r
+                        };
+
+                        if let Some((kind, callee, raw_args)) = self.extract_parallel_call(expr) {
+                            let mut lowered_args = Vec::with_capacity(raw_args.len());
+                            for a in raw_args {
+                                let r = self.lower_expr(&a.value);
+                                lowered_args.push((a.name, r));
+                            }
+                            par_items.push(ParallelItem {
+                                dst: slot,
+                                kind,
+                                name: callee,
+                                args: lowered_args,
+                            });
+                        } else {
+                            fallback_bindings.push((slot, expr));
+                        }
+                    }
+
+                    if !par_items.is_empty() {
+                        self.emit(MirInst::ParallelInvoke { items: par_items });
+                    }
+                    for (slot, expr) in fallback_bindings {
+                        let v = self.lower_expr(expr);
+                        self.emit(MirInst::Copy { dst: slot, src: v });
+                    }
+                }
+                Stmt::Return { value, .. } => {
+                    let v = match value {
+                        Some(expr) => self.lower_expr(expr),
+                        None => {
+                            let r = self.alloc_reg();
+                            self.emit(MirInst::ConstNull { dst: r });
+                            r
+                        }
+                    };
+                    self.terminate(Terminator::Return { value: v });
+                }
+                Stmt::Expr { expr, .. } => {
+                    self.lower_expr(expr);
+                }
+            }
+        }
+    }
+
+    fn lower_expr(&mut self, expr: &Expr) -> Reg {
+        match &expr.kind {
+            ExprKind::Int(v) => {
+                let dst = self.alloc_reg();
+                self.emit(MirInst::ConstInt { dst, value: *v });
+                dst
+            }
+            ExprKind::Float(v) => {
+                let dst = self.alloc_reg();
+                self.emit(MirInst::ConstFloat { dst, value: *v });
+                dst
+            }
+            ExprKind::Bool(v) => {
+                let dst = self.alloc_reg();
+                self.emit(MirInst::ConstBool { dst, value: *v });
+                dst
+            }
+            ExprKind::Null => {
+                let dst = self.alloc_reg();
+                self.emit(MirInst::ConstNull { dst });
+                dst
+            }
+            ExprKind::String(s) => self.lower_interpolated_string(s),
+            ExprKind::Ident(name) => {
+                if let Some(&r) = self.vars.get(name) {
+                    r
+                } else {
+                    let dst = self.alloc_reg();
+                    self.emit(MirInst::ConstNull { dst });
+                    dst
+                }
+            }
+            ExprKind::List(items) => {
+                let item_regs: Vec<Reg> = items.iter().map(|e| self.lower_expr(e)).collect();
+                let dst = self.alloc_reg();
+                self.emit(MirInst::ListNew {
+                    dst,
+                    items: item_regs,
+                });
+                dst
+            }
+            ExprKind::MapInit(pairs) => {
+                let lowered: Vec<(Reg, Reg)> = pairs
+                    .iter()
+                    .map(|(k, v)| (self.lower_expr(k), self.lower_expr(v)))
+                    .collect();
+                let dst = self.alloc_reg();
+                self.emit(MirInst::MapNew {
+                    dst,
+                    pairs: lowered,
+                });
+                dst
+            }
+            ExprKind::StructInit { name, fields } => {
+                let lowered: Vec<(String, Reg)> = fields
+                    .iter()
+                    .map(|(k, v)| (k.clone(), self.lower_expr(v)))
+                    .collect();
+                let dst = self.alloc_reg();
+                self.emit(MirInst::StructNew {
+                    dst,
+                    name: name.clone(),
+                    fields: lowered,
+                });
+                dst
+            }
+            ExprKind::Index { target, index } => {
+                let t = self.lower_expr(target);
+                let i = self.lower_expr(index);
+                let dst = self.alloc_reg();
+                self.emit(MirInst::IndexGet {
+                    dst,
+                    target: t,
+                    index: i,
+                });
+                dst
+            }
+            ExprKind::FieldAccess { object, field } => {
+                // 支持命名空间常量访问 `模块.常量名`
+                if let ExprKind::Ident(mod_name) = &object.kind {
+                    let qual = format!("{}.{}", mod_name, field);
+                    if let Some(&r) = self.vars.get(&qual) {
+                        return r;
+                    }
+                }
+                let obj = self.lower_expr(object);
+                let dst = self.alloc_reg();
+                self.emit(MirInst::FieldGet {
+                    dst,
+                    object: obj,
+                    field: field.clone(),
+                });
+                dst
+            }
+            ExprKind::OptionalFieldAccess { object, field } => {
+                let obj = self.lower_expr(object);
+                let dst = self.alloc_reg();
+                self.emit(MirInst::FieldGet {
+                    dst,
+                    object: obj,
+                    field: field.clone(),
+                });
+                dst
+            }
+            ExprKind::Range { start, end } => {
+                let s = self.lower_expr(start);
+                let e = self.lower_expr(end);
+                let dst = self.alloc_reg();
+                self.emit(MirInst::CallBuiltin {
+                    dst,
+                    name: "__range".into(),
+                    args: vec![s, e],
+                });
+                dst
+            }
+            ExprKind::Unary { op, expr: inner } => {
+                let src = self.lower_expr(inner);
+                let dst = self.alloc_reg();
+                self.emit(MirInst::Unary { dst, op: *op, src });
+                dst
+            }
+            ExprKind::Binary { op, left, right } => {
+                let l = self.lower_expr(left);
+                let r = self.lower_expr(right);
+                let dst = self.alloc_reg();
+                self.emit(MirInst::Binary {
+                    dst,
+                    op: *op,
+                    left: l,
+                    right: r,
+                });
+                dst
+            }
+            ExprKind::Call {
+                callee,
+                args,
+                is_tool,
+            } => self.lower_call(callee, args, *is_tool),
+            ExprKind::Pipe {
+                input,
+                callee,
+                extra_args,
+            } => {
+                let first_arg = CallArg {
+                    name: None,
+                    value: (**input).clone(),
+                    span: input.span,
+                };
+                let mut all_args = vec![first_arg];
+                all_args.extend(extra_args.iter().cloned());
+                self.lower_call(callee, &all_args, false)
+            }
+            ExprKind::Env { key } => {
+                let val = std::env::var(key).unwrap_or_default();
+                let dst = self.alloc_reg();
+                self.emit(MirInst::ConstStr { dst, value: val });
+                dst
+            }
+            ExprKind::ParallelFor {
+                item,
+                val_item,
+                iterable,
+                concurrency,
+                body,
+            } => {
+                let iter_reg = self.lower_expr(iterable);
+                let conc_reg = match concurrency {
+                    Some(c) => self.lower_expr(c),
+                    None => {
+                        let r = self.alloc_reg();
+                        self.emit(MirInst::ConstInt { dst: r, value: 4 });
+                        r
+                    }
+                };
+
+                // 按字典序捕获外层作用域全部可读变量（打包进列表传给并发体函数）
+                let mut cap_pairs: Vec<(String, Reg)> = self
+                    .vars
+                    .iter()
+                    .filter(|(k, _)| {
+                        k.as_str() != item.as_str()
+                            && val_item.as_deref() != Some(k.as_str())
+                    })
+                    .map(|(k, &r)| (k.clone(), r))
+                    .collect();
+                cap_pairs.sort_by(|a, b| a.0.cmp(&b.0));
+
+                let helper_id = *self.par_counter;
+                *self.par_counter += 1;
+                let helper_name = format!("__par_body_{}", helper_id);
+
+                let val_param = val_item
+                    .clone()
+                    .unwrap_or_else(|| "__par_unused_val".to_string());
+                let caps_param = "__par_caps".to_string();
+
+                let mut sub = FuncBuilder::new(
+                    helper_name.clone(),
+                    vec![item.clone(), val_param, caps_param.clone()],
+                    self.sema,
+                    self.extra_funcs,
+                    self.par_counter,
+                );
+                let caps_reg = sub.vars[&caps_param];
+                for (idx, (cap_name, _)) in cap_pairs.iter().enumerate() {
+                    let idx_r = sub.alloc_reg();
+                    sub.emit(MirInst::ConstInt {
+                        dst: idx_r,
+                        value: idx as i64,
+                    });
+                    let slot = sub.alloc_reg();
+                    sub.emit(MirInst::IndexGet {
+                        dst: slot,
+                        target: caps_reg,
+                        index: idx_r,
+                    });
+                    sub.vars.insert(cap_name.clone(), slot);
+                }
+
+                // 若末条语句为纯表达式且未显式返回，自动将其值作为本项产出
+                if let Some((Stmt::Expr { expr: tail_e, .. }, init_stmts)) = body.split_last() {
+                    sub.lower_stmts(init_stmts);
+                    if !sub.terminated {
+                        let tail_r = sub.lower_expr(tail_e);
+                        sub.terminate(Terminator::Return { value: tail_r });
+                    }
+                } else {
+                    sub.lower_stmts(body);
+                }
+
+                let finished = sub.finish();
+                self.extra_funcs.push(finished);
+
+                let dst = self.alloc_reg();
+                self.emit(MirInst::ParallelMap {
+                    dst,
+                    func_name: helper_name,
+                    iterable: iter_reg,
+                    concurrency: conc_reg,
+                    captures: cap_pairs.into_iter().map(|(_, r)| r).collect(),
+                    has_kv: val_item.is_some(),
+                });
+                dst
+            }
+        }
+    }
+
+    /// 普通流程字符串自动插值（支持 {{变量}}、{{对象.字段}}、【【变量】】、【【对象。字段】】）
+    fn lower_interpolated_string(&mut self, raw: &str) -> Reg {
+        let mut parts: Vec<Reg> = Vec::new();
+        let mut rest = raw;
+        let mut any_interp = false;
+
+        while !rest.is_empty() {
+            let next_b = rest.find("【【").map(|i| (i, "【【", "】】"));
+            let next_c = rest.find("｛｛").map(|i| (i, "｛｛", "｝｝"));
+            let chosen = [next_b, next_c]
+                .into_iter()
+                .flatten()
+                .min_by_key(|(i, _, _)| *i);
+
+            let Some((start, open, close)) = chosen else {
+                let r = self.alloc_reg();
+                self.emit(MirInst::ConstStr {
+                    dst: r,
+                    value: rest.to_string(),
+                });
+                parts.push(r);
+                break;
+            };
+
+            let after_open = &rest[start + open.len()..];
+            let Some(end_rel) = after_open.find(close) else {
+                let r = self.alloc_reg();
+                self.emit(MirInst::ConstStr {
+                    dst: r,
+                    value: rest.to_string(),
+                });
+                parts.push(r);
+                break;
+            };
+
+            let expr_str = after_open[..end_rel].trim();
+            // 解析 `变量` 或 `变量.字段` / `变量。字段`
+            let segments: Vec<&str> = expr_str
+                .split(|c| c == '.' || c == '。')
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .collect();
+
+            if let Some(&first_var) = segments.first() {
+                if let Some(&base_reg) = self.vars.get(first_var) {
+                    any_interp = true;
+                    if start > 0 {
+                        let pre = self.alloc_reg();
+                        self.emit(MirInst::ConstStr {
+                            dst: pre,
+                            value: rest[..start].to_string(),
+                        });
+                        parts.push(pre);
+                    }
+                    let mut cur_reg = base_reg;
+                    for &field in &segments[1..] {
+                        let next_reg = self.alloc_reg();
+                        self.emit(MirInst::FieldGet {
+                            dst: next_reg,
+                            object: cur_reg,
+                            field: field.to_string(),
+                        });
+                        cur_reg = next_reg;
+                    }
+                    let str_reg = self.alloc_reg();
+                    self.emit(MirInst::CallBuiltin {
+                        dst: str_reg,
+                        name: "转文本".into(),
+                        args: vec![cur_reg],
+                    });
+                    parts.push(str_reg);
+                    rest = &after_open[end_rel + close.len()..];
+                    continue;
+                }
+            }
+
+            // 未命中局部变量时保持原字面量
+            let literal_end = start + open.len() + end_rel + close.len();
+            let pre = self.alloc_reg();
+            self.emit(MirInst::ConstStr {
+                dst: pre,
+                value: rest[..literal_end].to_string(),
+            });
+            parts.push(pre);
+            rest = &rest[literal_end..];
+        }
+
+        if !any_interp || parts.is_empty() {
+            let dst = self.alloc_reg();
+            self.emit(MirInst::ConstStr {
+                dst,
+                value: raw.to_string(),
+            });
+            return dst;
+        }
+
+        let mut acc = parts[0];
+        for &p in &parts[1..] {
+            let next = self.alloc_reg();
+            self.emit(MirInst::Binary {
+                dst: next,
+                op: BinOp::Add,
+                left: acc,
+                right: p,
+            });
+            acc = next;
+        }
+        acc
+    }
+
+    fn extract_parallel_call(
+        &self,
+        expr: &Expr,
+    ) -> Option<(ParallelKind, String, Vec<CallArg>)> {
+        match &expr.kind {
+            ExprKind::Call {
+                callee,
+                args,
+                is_tool,
+            } => {
+                if *is_tool || self.sema.tools.contains_key(callee) {
+                    Some((ParallelKind::Tool, callee.clone(), args.clone()))
+                } else if self.sema.tasks.contains_key(callee) {
+                    Some((ParallelKind::Task, callee.clone(), args.clone()))
+                } else {
+                    None
+                }
+            }
+            ExprKind::Pipe {
+                input,
+                callee,
+                extra_args,
+            } => {
+                let kind = if self.sema.tools.contains_key(callee) {
+                    ParallelKind::Tool
+                } else if self.sema.tasks.contains_key(callee) {
+                    ParallelKind::Task
+                } else {
+                    return None;
+                };
+                let mut all = vec![CallArg {
+                    name: None,
+                    value: (**input).clone(),
+                    span: input.span,
+                }];
+                all.extend(extra_args.iter().cloned());
+                Some((kind, callee.clone(), all))
+            }
+            _ => None,
+        }
+    }
+
+    fn lower_call(&mut self, callee: &str, args: &[CallArg], is_tool: bool) -> Reg {
+        let mut lowered_args = Vec::with_capacity(args.len());
+        for a in args {
+            let r = self.lower_expr(&a.value);
+            lowered_args.push((a.name.clone(), r));
+        }
+        let dst = self.alloc_reg();
+        if is_tool || self.sema.tools.contains_key(callee) {
+            if let Some(tdecl) = self.sema.tools.get(callee) {
+                self.fill_default_named_args(&tdecl.params, &mut lowered_args);
+            }
+            self.emit(MirInst::CallTool {
+                dst,
+                tool_name: callee.to_string(),
+                args: lowered_args,
+            });
+        } else if self.sema.tasks.contains_key(callee) {
+            if let Some(tdecl) = self.sema.tasks.get(callee) {
+                self.fill_default_named_args(&tdecl.params, &mut lowered_args);
+            }
+            self.emit(MirInst::InvokeTask {
+                dst,
+                task_name: callee.to_string(),
+                args: lowered_args,
+            });
+        } else if let Some(fdecl) = self.sema.flows.get(callee) {
+            let pos_args = self.resolve_flow_args(&fdecl.params, &lowered_args);
+            self.emit(MirInst::CallFlow {
+                dst,
+                flow_name: callee.to_string(),
+                args: pos_args,
+            });
+        } else {
+            let pos_args = lowered_args.into_iter().map(|(_, r)| r).collect();
+            self.emit(MirInst::CallBuiltin {
+                dst,
+                name: callee.to_string(),
+                args: pos_args,
+            });
+        }
+        dst
+    }
+
+    fn fill_default_named_args(
+        &mut self,
+        params: &[Param],
+        lowered_args: &mut Vec<(Option<String>, Reg)>,
+    ) {
+        for (idx, p) in params.iter().enumerate() {
+            let provided_by_name = lowered_args
+                .iter()
+                .any(|(n, _)| n.as_deref() == Some(p.name.as_str()));
+            let provided_by_pos = idx < lowered_args.len() && lowered_args[idx].0.is_none();
+            if !provided_by_name && !provided_by_pos {
+                if let Some(def) = &p.default {
+                    let r = self.lower_expr(def);
+                    lowered_args.push((Some(p.name.clone()), r));
+                }
+            }
+        }
+    }
+
+    fn resolve_flow_args(
+        &mut self,
+        params: &[Param],
+        lowered_args: &[(Option<String>, Reg)],
+    ) -> Vec<Reg> {
+        let mut out = Vec::with_capacity(params.len());
+        for (idx, p) in params.iter().enumerate() {
+            if let Some((_, r)) = lowered_args
+                .iter()
+                .find(|(n, _)| n.as_deref() == Some(p.name.as_str()))
+            {
+                out.push(*r);
+            } else if idx < lowered_args.len() && lowered_args[idx].0.is_none() {
+                out.push(lowered_args[idx].1);
+            } else if let Some(def) = &p.default {
+                out.push(self.lower_expr(def));
+            } else {
+                let r = self.alloc_reg();
+                self.emit(MirInst::ConstNull { dst: r });
+                out.push(r);
+            }
+        }
+        out
+    }
+
+    fn finish(mut self) -> MirFunc {
+        if !self.terminated {
+            let null_r = self.alloc_reg();
+            self.emit(MirInst::ConstNull { dst: null_r });
+            self.terminate(Terminator::Return { value: null_r });
+        }
+        MirFunc {
+            name: self.name,
+            params: self.params,
+            num_regs: self.next_reg,
+            blocks: self.blocks,
+        }
+    }
+}
+
+impl fmt::Display for MirModule {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(f, "=== Ling-MIR v0.2 模块 ===")?;
+        writeln!(
+            f,
+            "元数据: {} 个模型, {} 个策略, {} 个结构, {} 个任务, {} 个工具, {} 个流程, {} 个测试\n",
+            self.models.len(),
+            self.policies.len(),
+            self.structs.len(),
+            self.tasks.len(),
+            self.tools.len(),
+            self.functions.len().saturating_sub(self.tests.len()),
+            self.tests.len()
+        )?;
+        for func in &self.functions {
+            writeln!(f, "fn {}({}) {{", func.name, func.params.join(", "))?;
+            for bb in &func.blocks {
+                writeln!(f, "  bb{}:", bb.id)?;
+                for inst in &bb.insts {
+                    writeln!(f, "    {:?}", inst)?;
+                }
+                writeln!(f, "    {:?}", bb.terminator)?;
+            }
+            writeln!(f, "}}\n")?;
+        }
+        Ok(())
+    }
+}
