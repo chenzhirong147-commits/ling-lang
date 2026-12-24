@@ -618,45 +618,51 @@ pub extern "C" fn ling_rt_map_new() -> i64 {
 
 #[no_mangle]
 pub extern "C" fn ling_rt_index_get(target_h: i64, idx_h: i64) -> i64 {
-    let target = read_value(target_h);
-    let idx_val = read_value(idx_h);
-    let out = match target {
-        LingVal::Map(map) => {
-            let key = idx_val.to_display_string();
-            map.get(&key).cloned().unwrap_or(LingVal::Null)
-        }
-        LingVal::Struct { fields, .. } => {
-            let key = idx_val.to_display_string();
-            fields.get(&key).cloned().unwrap_or(LingVal::Null)
-        }
-        LingVal::List(items) => match idx_val {
-            LingVal::Int(i) => {
-                let norm = if i < 0 { items.len() as i64 + i } else { i };
-                if norm >= 0 {
-                    items.get(norm as usize).cloned().unwrap_or(LingVal::Null)
-                } else {
-                    LingVal::Null
-                }
+    let out = RT_CTX.with(|cell| {
+        let guard = cell.borrow();
+        let Some(ctx) = guard.as_ref() else {
+            return LingVal::Null;
+        };
+        let target = ctx.heap.get(target_h as usize).unwrap_or(&LingVal::Null);
+        let idx_val = ctx.heap.get(idx_h as usize).unwrap_or(&LingVal::Null);
+        match target {
+            LingVal::Map(map) => {
+                let key = idx_val.to_display_string();
+                map.get(&key).cloned().unwrap_or(LingVal::Null)
             }
-            _ => LingVal::Null,
-        },
-        LingVal::Str(s) => match idx_val {
-            LingVal::Int(i) => {
-                let chars: Vec<char> = s.chars().collect();
-                let norm = if i < 0 { chars.len() as i64 + i } else { i };
-                if norm >= 0 {
-                    chars
-                        .get(norm as usize)
-                        .map(|c| LingVal::Str(c.to_string()))
-                        .unwrap_or(LingVal::Null)
-                } else {
-                    LingVal::Null
-                }
+            LingVal::Struct { fields, .. } => {
+                let key = idx_val.to_display_string();
+                fields.get(&key).cloned().unwrap_or(LingVal::Null)
             }
+            LingVal::List(items) => match idx_val {
+                LingVal::Int(i) => {
+                    let norm = if *i < 0 { items.len() as i64 + *i } else { *i };
+                    if norm >= 0 {
+                        items.get(norm as usize).cloned().unwrap_or(LingVal::Null)
+                    } else {
+                        LingVal::Null
+                    }
+                }
+                _ => LingVal::Null,
+            },
+            LingVal::Str(s) => match idx_val {
+                LingVal::Int(i) => {
+                    let chars: Vec<char> = s.chars().collect();
+                    let norm = if *i < 0 { chars.len() as i64 + *i } else { *i };
+                    if norm >= 0 {
+                        chars
+                            .get(norm as usize)
+                            .map(|c| LingVal::Str(c.to_string()))
+                            .unwrap_or(LingVal::Null)
+                    } else {
+                        LingVal::Null
+                    }
+                }
+                _ => LingVal::Null,
+            },
             _ => LingVal::Null,
-        },
-        _ => LingVal::Null,
-    };
+        }
+    });
     alloc_value(out)
 }
 
@@ -919,11 +925,15 @@ fn compare_num(l: &LingVal, r: &LingVal) -> Option<std::cmp::Ordering> {
 #[no_mangle]
 pub extern "C" fn ling_rt_field_get(obj: i64, ptr: *const u8, len: usize) -> i64 {
     let field = unsafe { str_from_raw(ptr, len) };
-    let val = read_value(obj);
-    let out = match val {
-        LingVal::Struct { fields, .. } => fields.get(field).cloned().unwrap_or(LingVal::Null),
-        _ => LingVal::Null,
-    };
+    let out = RT_CTX.with(|cell| {
+        let guard = cell.borrow();
+        match guard.as_ref().and_then(|ctx| ctx.heap.get(obj as usize)) {
+            Some(LingVal::Struct { fields, .. }) => {
+                fields.get(field).cloned().unwrap_or(LingVal::Null)
+            }
+            _ => LingVal::Null,
+        }
+    });
     alloc_value(out)
 }
 
@@ -961,6 +971,41 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
             .map(|(_, h)| h)
             .collect()
     });
+    // O(1) 零克隆快路径：避免高频 长度/追加 克隆整个大列表
+    if name == "长度" {
+        let len = RT_CTX.with(|cell| {
+            let guard = cell.borrow();
+            let Some(ctx) = guard.as_ref() else {
+                return 0i64;
+            };
+            match staged.first().and_then(|&h| ctx.heap.get(h as usize)) {
+                Some(LingVal::Str(s)) => s.chars().count() as i64,
+                Some(LingVal::List(l)) => l.len() as i64,
+                Some(LingVal::Map(m)) => m.len() as i64,
+                _ => 0,
+            }
+        });
+        return alloc_value(LingVal::Int(len));
+    }
+    if name == "追加" {
+        if let (Some(&list_h), Some(&item_h)) = (staged.first(), staged.get(1)) {
+            let item = read_value(item_h);
+            let pushed = RT_CTX.with(|cell| {
+                let mut guard = cell.borrow_mut();
+                if let Some(ctx) = guard.as_mut() {
+                    if let Some(LingVal::List(items)) = ctx.heap.get_mut(list_h as usize) {
+                        items.push(item);
+                        return true;
+                    }
+                }
+                false
+            });
+            if pushed {
+                return list_h;
+            }
+        }
+    }
+
     let args: Vec<LingVal> = staged.iter().map(|&h| read_value(h)).collect();
 
     match name {

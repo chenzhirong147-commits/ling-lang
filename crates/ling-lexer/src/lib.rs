@@ -549,6 +549,7 @@ impl<'a> Lexer<'a> {
                         't' => buf.push('\t'),
                         '\\' => buf.push('\\'),
                         '"' => buf.push('"'),
+                        '”' => buf.push('”'),
                         other => {
                             buf.push('\\');
                             buf.push(other);
