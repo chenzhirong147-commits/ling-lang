@@ -64,5 +64,36 @@
       "工具 ${1:中文工具名}（${2:参数}：文本）-》 文本 来自 “mcp+stdio://${3:python server.py}#${4:remote_tool}”"
     ],
     "description": "声明标准 MCP stdio / Streamable HTTP 工具"
+  },
+  "闭包高阶函数": {
+    "prefix": "闭包",
+    "body": [
+      "${1:结果} ＝ 过滤（${2:列表}，函数（${3:项}）-》 ${4:项 ％ 2 ＝＝ 0}）"
+    ],
+    "description": "一等公民闭包与高阶集合操作（过滤/变换/归约）"
+  },
+  "嵌入式SQL数据库": {
+    "prefix": "数据库",
+    "body": [
+      "库 ＝ 开数据库（“${1::memory:}”）",
+      "执行语句（库，“CREATE TABLE IF NOT EXISTS ${2:记录表} (编号 INTEGER PRIMARY KEY AUTOINCREMENT, 标题 TEXT)”）",
+      "行表 ＝ 查询语句（库，“SELECT * FROM ${2:记录表}”）",
+      "关数据库（库）"
+    ],
+    "description": "零 C 依赖内置 SQL 关系型数据库操作模板"
+  },
+  "系统FFI调用": {
+    "prefix": "调动态库",
+    "body": [
+      "${1:结果} ＝ 调动态库（“${2:kernel32.dll}”，“${3:GetTickCount64}”，“${4:整数}”，【${5}】）"
+    ],
+    "description": "原生 FFI 直调系统 DLL 函数"
+  },
+  "引入纯灵语标准库": {
+    "prefix": "标准库",
+    "body": [
+      "引入 “标准/${1|数学库,集合库,文本库,系统库,数据表,窗口库|}” 作为 ${2:库}"
+    ],
+    "description": "引入纯 .ling 自举标准库模块"
   }
 }

@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>灵语（Ling）v0.5 真 WASM 在线编译器 Playground</title>
+<title>灵语（Ling）v0.6 真 WASM 在线编译器 Playground</title>
 <style>
   :root {
     --bg:#0b1120; --panel:#111827; --panel2:#0f172a; --border:#1f2937;
@@ -49,7 +49,7 @@
   <div class="controls">
     <select id="preset">
       <option value="zh">示例 1：纯中文工单分流</option>
-      <option value="v05">示例 2：v0.5 限流并行遍历 + 内置 RAG + MCP</option>
+      <option value="v05">示例 2：v0.6 闭包高阶 + 限流并行 + RAG + MCP</option>
       <option value="match">示例 3：尝试/捕获 + 枚举穷尽匹配 + 下标赋值</option>
       <option value="errDemo">示例 4：故意写错（体验中文编译器 E2020/E2029）</option>
     </select>
@@ -104,7 +104,7 @@
 <script src="./ling_wasm_bundle.js"></script>
 <script>
 const PRESETS = {
-  zh: `# 灵语 v0.5 纯中文工单智能分流
+  zh: `# 灵语 v0.6 纯中文工单智能分流
 结构 工单分析 ｛
     ### 用户核心诉求分类
     分类：“退款”、“物流异常”、“商品破损”、“普通咨询”
@@ -129,7 +129,7 @@ const PRESETS = {
     ｝
     返回 “【正常受理】分类：【【分析。分类】】”
 ｝`,
-  v05: `# 灵语 v0.5：限流并行遍历 + 内置 RAG 知识库 + 标准 MCP 工具
+  v05: `# 灵语 v0.6：限流并行遍历 + 内置 RAG 知识库 + 标准 MCP 工具
 工具 查库存（商品：文本）-》 文本 来自 “mcp+stdio://python examples/tools/mcp_demo_server.py#query_stock”
 
 结构 知识答复 ｛

@@ -1,8 +1,8 @@
 {
   "name": "ling-lang",
   "displayName": "灵语 (Ling) AI 编程语言",
-  "description": "灵语 (.ling) 强类型中文原生 AI 编程语言：语法高亮、一键运行/测试/API服务、CodeLens 与原生 LSP",
-  "version": "0.5.1",
+  "description": "灵语 (.ling) v0.6 强类型中文原生 AI 与通用编程语言：语法高亮（94 内置原语/闭包/FFI/SQL/GUI）、一键运行/测试/API服务、CodeLens 与原生 LSP",
+  "version": "0.6.0",
   "publisher": "ling-lang",
   "engines": { "vscode": "^1.75.0" },
   "categories": ["Programming Languages", "Snippets", "Linters"],

@@ -60,7 +60,7 @@ impl ReplSession {
 
 pub fn run_repl(mock: bool, trace: bool, cache: bool) {
     println!("====================================================================");
-    println!("  灵语（Ling）v0.5 交互式解释器 (Cranelift JIT REPL)");
+    println!("  灵语（Ling）v0.6 交互式解释器 (Cranelift JIT REPL)");
     println!("  支持即时表达式、变量持久化、多行定义与全套 49 个标准库函数");
     println!("  命令: :help/:帮助 | :load <文件> | :vars/:变量 | :reset | :quit");
     println!("====================================================================");

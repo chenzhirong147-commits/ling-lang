@@ -33,7 +33,7 @@ fn main() {
             return;
         }
         "-V" | "--version" | "version" => {
-            println!("ling 0.5.0 (灵语原生 AI 编程语言编译器 / Rust + Cranelift + LSP + Serve + RAG + MCP)");
+            println!("ling 0.6.0 (灵语纯中文原生 AI 与通用编程语言 / Rust + Cranelift + 闭包 + SQL + GUI + FFI + 6阶段自举)");
             return;
         }
         "lsp" => {
@@ -875,7 +875,7 @@ fn detect_rust_sysroot() -> Result<PathBuf, String> {
 
 fn print_usage() {
     eprintln!(
-        "灵语（Ling）v0.5 原生 AI 编程语言编译器 (Rust + Cranelift JIT/AOT + LSP + Serve + RAG + MCP)\n\n\
+        "灵语（Ling）v0.6 原生 AI 与通用编程语言编译器 (Rust + Cranelift JIT/AOT + 闭包 + SQL + GUI + FFI + 6阶段自举)\n\n\
          用法:\n\
            ling init [项目目录]                          创建灵语起步项目模板（含 ling.toml）\n\
            ling repl [--mock] [--cache]                  启动交互式中文 REPL 解释终端\n\

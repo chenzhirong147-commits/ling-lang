@@ -1,5 +1,5 @@
 ﻿param(
-    [string]$Version = "0.5.0"
+    [string]$Version = "0.6.0"
 )
 
 $ErrorActionPreference = "Stop"
@@ -24,7 +24,7 @@ $ErrorActionPreference = "Stop"
 $SourceDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 
 Write-Host "================================================" -ForegroundColor Cyan
-Write-Host "  灵语（Ling）v0.5 Windows 一键安装程序" -ForegroundColor Cyan
+Write-Host "  灵语（Ling）v0.6 Windows 一键安装程序" -ForegroundColor Cyan
 Write-Host "================================================" -ForegroundColor Cyan
 Write-Host "安装目录: $InstallDir"
 
@@ -35,7 +35,7 @@ foreach ($f in @("ling.exe", "libling_rt.a", ".env.example", "README.md", "LICEN
     if (Test-Path $src) { Copy-Item -Force $src $InstallDir }
 }
 
-foreach ($d in @("toolchain", "docs", "examples", "playground")) {
+foreach ($d in @("toolchain", "stdlib", "bootstrap", "docs", "examples", "playground")) {
     $srcDir = Join-Path $SourceDir $d
     if (Test-Path $srcDir) {
         $dstDir = Join-Path $InstallDir $d
@@ -100,6 +100,8 @@ Copy-Item "target\release\ling.exe" $LiteDir
 Copy-Item ".env.example" $LiteDir
 Copy-Item "README.md" $LiteDir
 if (Test-Path "LICENSE") { Copy-Item "LICENSE" $LiteDir }
+Copy-Item -Recurse "stdlib" (Join-Path $LiteDir "stdlib")
+Copy-Item -Recurse "bootstrap" (Join-Path $LiteDir "bootstrap")
 Copy-Item -Recurse "docs" (Join-Path $LiteDir "docs")
 Copy-Item -Recurse "examples" (Join-Path $LiteDir "examples")
 Copy-Item -Recurse "playground" (Join-Path $LiteDir "playground")
