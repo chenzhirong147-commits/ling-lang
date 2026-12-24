@@ -315,7 +315,7 @@ pub fn run_serve(opts: ServeOptions) -> Result<(), String> {
     }
 
     println!("====================================================================");
-    println!("  灵语 API 服务已启动 (ling serve v0.6)");
+    println!("  灵语 API 服务已启动 (ling serve v0.7)");
     println!("====================================================================");
     println!("  源码文件  : {}", opts.file_path.display());
     println!("  监听地址  : http://{}", local_addr);
@@ -444,7 +444,7 @@ fn handle_connection(mut stream: TcpStream, state: &ServerState) {
                 &state.cors_origin,
                 &json!({
                     "ok": true,
-                    "version": "0.6.0",
+                    "version": "0.7.0",
                     "file": state.file_path.to_string_lossy(),
                     "default_entry": bundle.default_entry,
                     "flows": flows,
@@ -1424,7 +1424,7 @@ fn build_openapi_spec(file_path: &Path, bundle: &CompiledBundle) -> Value {
         "openapi": "3.0.3",
         "info": {
             "title": format!("灵语 API 服务 - {}", file_path.file_name().and_then(|s| s.to_str()).unwrap_or("app.ling")),
-            "version": "0.6.0"
+            "version": "0.7.0"
         },
         "paths": paths
     })

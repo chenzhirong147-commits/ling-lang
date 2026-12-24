@@ -8,6 +8,9 @@ pub struct SemaInfo {
     pub policies: HashSet<String>,
     pub structs: HashMap<String, StructDecl>,
     pub type_aliases: HashMap<String, TypeExpr>,
+    pub enum_defs: HashMap<String, Vec<EnumVariantDef>>,
+    pub enum_variants: HashMap<String, (String, Vec<TypeExpr>)>,
+    pub impl_methods: HashMap<(String, String), FlowDecl>,
     pub consts: HashMap<String, ConstDecl>,
     pub tools: HashMap<String, ToolDecl>,
     pub tasks: HashMap<String, TaskDecl>,
@@ -27,11 +30,22 @@ impl SemaInfo {
         match ty {
             TypeExpr::Named(n) => {
                 if let Some(target) = self.type_aliases.get(n) {
-                    self.resolve_type_inner(target, depth + 1)
+                    if matches!(target, TypeExpr::EnumVariants(_)) {
+                        ty.clone()
+                    } else {
+                        self.resolve_type_inner(target, depth + 1)
+                    }
                 } else {
                     ty.clone()
                 }
             }
+            TypeExpr::Generic { name, args } => TypeExpr::Generic {
+                name: name.clone(),
+                args: args
+                    .iter()
+                    .map(|a| self.resolve_type_inner(a, depth + 1))
+                    .collect(),
+            },
             TypeExpr::List(inner) => TypeExpr::List(Box::new(self.resolve_type_inner(inner, depth + 1))),
             TypeExpr::Optional(inner) => {
                 TypeExpr::Optional(Box::new(self.resolve_type_inner(inner, depth + 1)))
@@ -63,6 +77,7 @@ enum InferredTy {
     File,
     Null,
     Struct(String),
+    Adt(String),
     Enum(Vec<String>),
     List(Box<InferredTy>),
     Map(Box<InferredTy>, Box<InferredTy>),
@@ -81,7 +96,25 @@ impl InferredTy {
             TypeExpr::Bool => InferredTy::Bool,
             TypeExpr::Image => InferredTy::Image,
             TypeExpr::File => InferredTy::File,
-            TypeExpr::Named(n) => InferredTy::Struct(n),
+            TypeExpr::Named(n) => {
+                if info.enum_defs.contains_key(&n) {
+                    InferredTy::Adt(n)
+                } else if info.structs.contains_key(&n) {
+                    InferredTy::Struct(n)
+                } else {
+                    InferredTy::Unknown
+                }
+            }
+            TypeExpr::Generic { name, .. } => {
+                if info.enum_defs.contains_key(&name) {
+                    InferredTy::Adt(name)
+                } else if info.structs.contains_key(&name) {
+                    InferredTy::Struct(name)
+                } else {
+                    InferredTy::Unknown
+                }
+            }
+            TypeExpr::EnumVariants(_) => InferredTy::Unknown,
             TypeExpr::List(inner) => InferredTy::List(Box::new(Self::from_ast(&inner, info))),
             TypeExpr::Map(k, v) => InferredTy::Map(
                 Box::new(Self::from_ast(&k, info)),
@@ -141,6 +174,7 @@ impl InferredTy {
             InferredTy::File => "文件".into(),
             InferredTy::Null => "无".into(),
             InferredTy::Struct(n) => format!("结构<{}>", n),
+            InferredTy::Adt(n) => format!("枚举<{}>", n),
             InferredTy::Enum(opts) => opts.join(" | "),
             InferredTy::List(inner) => format!("{}[]", inner.display_zh()),
             InferredTy::Map(k, v) => format!("映射<{}, {}>", k.display_zh(), v.display_zh()),
@@ -196,6 +230,19 @@ pub fn check(program: &Program) -> Result<SemaInfo, Vec<Diagnostic>> {
                         ta.span,
                     ));
                 }
+                if let TypeExpr::EnumVariants(variants) = &ta.ty {
+                    info.enum_defs.insert(ta.name.clone(), variants.clone());
+                    for v in variants {
+                        info.enum_variants.insert(
+                            v.name.clone(),
+                            (ta.name.clone(), v.fields.clone()),
+                        );
+                        info.enum_variants.insert(
+                            format!("{}.{}", ta.name, v.name),
+                            (ta.name.clone(), v.fields.clone()),
+                        );
+                    }
+                }
             }
             TopDecl::Const(c) => {
                 if info.consts.insert(c.name.clone(), c.clone()).is_some() {
@@ -231,6 +278,18 @@ pub fn check(program: &Program) -> Result<SemaInfo, Vec<Diagnostic>> {
                         format!("流程 '{}' 重复定义", f.name),
                         f.span,
                     ));
+                }
+            }
+            TopDecl::Impl(im) => {
+                for m in &im.methods {
+                    let key = (im.target.clone(), m.name.clone());
+                    if info.impl_methods.insert(key, m.clone()).is_some() {
+                        diags.push(Diagnostic::error(
+                            "E2006",
+                            format!("类型 '{}' 的方法 '{}' 重复定义", im.target, m.name),
+                            m.span,
+                        ));
+                    }
                 }
             }
             TopDecl::Import(_) | TopDecl::Test(_) => {}
@@ -271,7 +330,7 @@ pub fn check(program: &Program) -> Result<SemaInfo, Vec<Diagnostic>> {
     for decl in &program.decls {
         match decl {
             TopDecl::TypeAlias(ta) => {
-                validate_type(&ta.ty, ta.span, &info, &mut diags);
+                validate_type_with_params(&ta.ty, ta.span, &info, &ta.type_params, &mut diags);
             }
             TopDecl::Struct(s) => {
                 let mut seen_fields = HashSet::new();
@@ -283,7 +342,7 @@ pub fn check(program: &Program) -> Result<SemaInfo, Vec<Diagnostic>> {
                             f.span,
                         ));
                     }
-                    validate_type(&f.ty, f.span, &info, &mut diags);
+                    validate_type_with_params(&f.ty, f.span, &info, &s.type_params, &mut diags);
                 }
             }
             TopDecl::Tool(t) => {
@@ -344,7 +403,7 @@ pub fn check(program: &Program) -> Result<SemaInfo, Vec<Diagnostic>> {
             }
             TopDecl::Flow(f) => {
                 for p in &f.params {
-                    validate_type(&p.ty, p.span, &info, &mut diags);
+                    validate_type_with_params(&p.ty, p.span, &info, &f.type_params, &mut diags);
                     if let Some(def) = &p.default {
                         let dt = infer_expr(def, &global_env, &info, &mut diags);
                         let expected = InferredTy::from_ast(&p.ty, &info);
@@ -362,7 +421,7 @@ pub fn check(program: &Program) -> Result<SemaInfo, Vec<Diagnostic>> {
                         }
                     }
                 }
-                validate_type(&f.ret_ty, f.span, &info, &mut diags);
+                validate_type_with_params(&f.ret_ty, f.span, &info, &f.type_params, &mut diags);
                 let mut env: HashMap<String, InferredTy> = global_env.clone();
                 let mut const_names = global_consts.clone();
                 for p in &f.params {
@@ -382,6 +441,51 @@ pub fn check(program: &Program) -> Result<SemaInfo, Vec<Diagnostic>> {
                     &info,
                     &mut diags,
                 );
+            }
+            TopDecl::Impl(im) => {
+                if !info.structs.contains_key(&im.target) && !info.enum_defs.contains_key(&im.target)
+                {
+                    diags.push(Diagnostic::error(
+                        "E2010",
+                        format!("实现块指向了未定义的结构或枚举 '{}'", im.target),
+                        im.span,
+                    ));
+                }
+                for m in &im.methods {
+                    for p in &m.params {
+                        validate_type_with_params(&p.ty, p.span, &info, &m.type_params, &mut diags);
+                        if let Some(def) = &p.default {
+                            let dt = infer_expr(def, &global_env, &info, &mut diags);
+                            let expected = InferredTy::from_ast(&p.ty, &info);
+                            if !dt.is_compatible_with(&expected) {
+                                diags.push(Diagnostic::error(
+                                    "E2022",
+                                    format!(
+                                        "方法 '{}' 参数 '{}' 默认值类型不匹配",
+                                        m.name, p.name
+                                    ),
+                                    def.span,
+                                ));
+                            }
+                        }
+                    }
+                    validate_type_with_params(&m.ret_ty, m.span, &info, &m.type_params, &mut diags);
+                    let mut env = global_env.clone();
+                    let mut const_names = global_consts.clone();
+                    for p in &m.params {
+                        env.insert(p.name.clone(), InferredTy::from_ast(&p.ty, &info));
+                    }
+                    let expected_ret = InferredTy::from_ast(&m.ret_ty, &info);
+                    check_stmts(
+                        &m.body,
+                        &mut env,
+                        &mut const_names,
+                        &expected_ret,
+                        0,
+                        &info,
+                        &mut diags,
+                    );
+                }
             }
             TopDecl::Test(t) => {
                 let mut env = global_env.clone();
@@ -410,13 +514,43 @@ pub fn check(program: &Program) -> Result<SemaInfo, Vec<Diagnostic>> {
 }
 
 fn validate_type(ty: &TypeExpr, span: Span, info: &SemaInfo, diags: &mut Vec<Diagnostic>) {
+    validate_type_with_params(ty, span, info, &[], diags);
+}
+
+fn validate_type_with_params(
+    ty: &TypeExpr,
+    span: Span,
+    info: &SemaInfo,
+    type_params: &[String],
+    diags: &mut Vec<Diagnostic>,
+) {
     match ty {
         TypeExpr::Named(n) => {
-            if !info.structs.contains_key(n) && !info.type_aliases.contains_key(n) {
+            if !type_params.iter().any(|tp| tp == n)
+                && !info.structs.contains_key(n)
+                && !info.type_aliases.contains_key(n)
+            {
                 diags.push(
                     Diagnostic::error("E2010", format!("未定义的结构或类型别名 '{}'", n), span)
                         .with_hint("请检查拼写，或先用 `结构 名称 ｛ ... ｝` / `类型 名称 ＝ ...` 定义"),
                 );
+            }
+        }
+        TypeExpr::Generic { name, args } => {
+            if !info.structs.contains_key(name) && !info.type_aliases.contains_key(name) {
+                diags.push(
+                    Diagnostic::error("E2010", format!("未定义的泛型结构或类型 '{}'", name), span),
+                );
+            }
+            for a in args {
+                validate_type_with_params(a, span, info, type_params, diags);
+            }
+        }
+        TypeExpr::EnumVariants(variants) => {
+            for v in variants {
+                for f in &v.fields {
+                    validate_type_with_params(f, span, info, type_params, diags);
+                }
             }
         }
         TypeExpr::IntRange { min, max } => {
@@ -429,15 +563,15 @@ fn validate_type(ty: &TypeExpr, span: Span, info: &SemaInfo, diags: &mut Vec<Dia
             }
         }
         TypeExpr::List(inner) | TypeExpr::Optional(inner) => {
-            validate_type(inner, span, info, diags);
+            validate_type_with_params(inner, span, info, type_params, diags);
         }
         TypeExpr::Map(k, v) => {
-            validate_type(k, span, info, diags);
-            validate_type(v, span, info, diags);
+            validate_type_with_params(k, span, info, type_params, diags);
+            validate_type_with_params(v, span, info, type_params, diags);
         }
         TypeExpr::Union(items) => {
             for it in items {
-                validate_type(it, span, info, diags);
+                validate_type_with_params(it, span, info, type_params, diags);
             }
         }
         _ => {}
@@ -643,19 +777,31 @@ fn check_stmts(
                 let tgt_ty = infer_expr(target, env, info, diags);
                 let mut has_default = false;
                 let mut covered_lits = HashSet::new();
+                let mut covered_variants = HashSet::new();
                 let mut arm_results: Vec<(HashMap<String, InferredTy>, bool)> = Vec::new();
                 for arm in arms {
+                    let mut arm_env = env.clone();
+                    let mut arm_consts = const_names.clone();
                     match &arm.pattern {
                         None => has_default = true,
                         Some(pat) => {
-                            infer_expr(pat, env, info, diags);
-                            if let ExprKind::String(s) = &pat.kind {
-                                covered_lits.insert(s.clone());
+                            if let Some((vname, bindings)) =
+                                extract_adt_match_pattern(pat, info)
+                            {
+                                covered_variants.insert(vname);
+                                for (bname, bty) in bindings {
+                                    if bname != "_" {
+                                        arm_env.insert(bname, bty);
+                                    }
+                                }
+                            } else {
+                                infer_expr(pat, env, info, diags);
+                                if let ExprKind::String(s) = &pat.kind {
+                                    covered_lits.insert(s.clone());
+                                }
                             }
                         }
                     }
-                    let mut arm_env = env.clone();
-                    let mut arm_consts = const_names.clone();
                     check_stmts(
                         &arm.body,
                         &mut arm_env,
@@ -667,7 +813,7 @@ fn check_stmts(
                     );
                     arm_results.push((arm_env, stmts_always_exit(&arm.body)));
                 }
-                // 枚举穷尽性检查：若匹配的是字面量枚举且没有 `默认` 分支，检查是否漏掉枚举项
+                // 枚举穷尽性检查：字面量枚举与代数枚举（ADT）均检查覆盖率
                 let mut is_exhaustive = has_default;
                 if !has_default {
                     if let InferredTy::Enum(opts) = tgt_ty {
@@ -687,6 +833,29 @@ fn check_stmts(
                             );
                         } else {
                             is_exhaustive = true;
+                        }
+                    } else if let InferredTy::Adt(ref ename) = tgt_ty {
+                        if let Some(vars) = info.enum_defs.get(ename) {
+                            let missing: Vec<&str> = vars
+                                .iter()
+                                .filter(|v| !covered_variants.contains(&v.name))
+                                .map(|v| v.name.as_str())
+                                .collect();
+                            if !missing.is_empty() {
+                                diags.push(
+                                    Diagnostic::error(
+                                        "E2029",
+                                        format!(
+                                            "`匹配` 代数枚举 '{}' 未穷尽全部变体，缺少: {:?}",
+                                            ename, missing
+                                        ),
+                                        *span,
+                                    )
+                                    .with_hint("请补全缺失变体分支，或添加 `默认：｛ ... ｝` 兜底分支"),
+                                );
+                            } else {
+                                is_exhaustive = true;
+                            }
                         }
                     }
                 }
@@ -956,6 +1125,12 @@ fn infer_expr(
         ExprKind::Ident(name) => {
             if let Some(ty) = env.get(name) {
                 ty.clone()
+            } else if let Some((enum_name, fields)) = info.enum_variants.get(name) {
+                if fields.is_empty() {
+                    InferredTy::Adt(enum_name.clone())
+                } else {
+                    InferredTy::Unknown
+                }
             } else if info.models.contains(name)
                 || info.policies.contains(name)
                 || info.flows.contains_key(name)
@@ -1046,12 +1221,16 @@ fn infer_expr(
             InferredTy::Struct(name.clone())
         }
         ExprKind::FieldAccess { object, field } => {
-            // 支持命名空间常量访问 `模块.常量名`
             if let ExprKind::Ident(mod_name) = &object.kind {
                 if !env.contains_key(mod_name) {
                     let qual = format!("{}.{}", mod_name, field);
                     if let Some(ty) = env.get(&qual) {
                         return ty.clone();
+                    }
+                    if let Some((enum_name, fields)) = info.enum_variants.get(&qual) {
+                        if fields.is_empty() {
+                            return InferredTy::Adt(enum_name.clone());
+                        }
                     }
                 }
             }
@@ -1169,6 +1348,18 @@ fn infer_expr(
             args,
             is_tool,
         } => infer_call(callee, args, *is_tool, expr.span, env, info, diags),
+        ExprKind::MethodCall {
+            object,
+            method,
+            args,
+        } => {
+            let obj_ty = infer_expr(object, env, info, diags);
+            let arg_types: Vec<(Option<&str>, InferredTy, Span)> = args
+                .iter()
+                .map(|a| (a.name.as_deref(), infer_expr(&a.value, env, info, diags), a.span))
+                .collect();
+            infer_method_call(&obj_ty, method, &arg_types, expr.span, info, diags)
+        }
         ExprKind::Pipe {
             input,
             callee,
@@ -1371,6 +1562,45 @@ fn infer_call(
         return InferredTy::from_ast(&flow.ret_ty, info);
     }
 
+    if let Some((enum_name, field_tys)) = info.enum_variants.get(callee) {
+        if arg_types.len() != field_tys.len() {
+            diags.push(Diagnostic::error(
+                "E2021",
+                format!(
+                    "枚举变体 '{}' 期望 {} 个载荷参数，实际传入 {} 个",
+                    callee,
+                    field_tys.len(),
+                    arg_types.len()
+                ),
+                span,
+            ));
+        } else {
+            for (idx, (_, actual, aspan)) in arg_types.iter().enumerate() {
+                let expected = InferredTy::from_ast(&field_tys[idx], info);
+                if !actual.is_compatible_with(&expected) {
+                    diags.push(Diagnostic::error(
+                        "E2022",
+                        format!(
+                            "枚举变体 '{}' 第 {} 个参数类型不匹配：期望 {}，实际传入 {}",
+                            callee,
+                            idx + 1,
+                            expected.display_zh(),
+                            actual.display_zh()
+                        ),
+                        *aspan,
+                    ));
+                }
+            }
+        }
+        return InferredTy::Adt(enum_name.clone());
+    }
+
+    if let Some((recv_name, method_name)) = callee.split_once('.') {
+        if let Some(recv_ty) = env.get(recv_name) {
+            return infer_method_call(recv_ty, method_name, &arg_types, span, info, diags);
+        }
+    }
+
     // 支持直接调用保存在局部变量中的闭包/匿名函数（例如：放大器（5））
     if env.contains_key(callee) {
         return InferredTy::Unknown;
@@ -1380,7 +1610,7 @@ fn infer_call(
         return match callee {
             "长度" | "转整数" | "取整" | "入库" | "执行语句"
             | "加载动态库" | "取函数地址" | "分配内存" | "读内存整数"
-            | "写内存文本" | "建回调" => InferredTy::Int,
+            | "写内存文本" | "建回调" | "启动任务" | "创建通道" => InferredTy::Int,
             "转小数" | "相似度" => InferredTy::Float,
             "包含" | "正则匹配" | "开头是" | "结尾是" | "删除" | "文件存在" | "写文件"
             | "清空会话" | "清知识库"
@@ -1388,7 +1618,8 @@ fn infer_call(
             | "加按钮" | "设文本" | "追加文本" | "设样式" | "设列表" | "绑按键" | "写剪贴板"
             | "弹提示" | "运行窗口" | "关窗口" | "异步执行" | "设状态" | "清状态"
             | "关数据库" | "任一" | "全部"
-            | "卸载动态库" | "释放内存" | "写内存整数" => InferredTy::Bool,
+            | "卸载动态库" | "释放内存" | "写内存整数"
+            | "任务完成" | "发送" | "关闭通道" => InferredTy::Bool,
             "转文本" | "打印" | "拼接" | "替换" | "去空白" | "读文件" | "序列化" | "当前时间"
             | "网络获取" | "网络提交" | "截取" | "转大写" | "转小写" | "唯一标识" | "建知识库"
             | "调用工具" | "取文本" | "选文件" | "选保存文件" | "输入" | "开数据库"
@@ -1417,6 +1648,9 @@ fn infer_call(
                 .map(|(_, ty, _)| ty.clone())
                 .unwrap_or(InferredTy::Unknown),
             "网络请求" => InferredTy::Map(Box::new(InferredTy::Text), Box::new(InferredTy::Text)),
+            "内存回收" | "内存统计" => {
+                InferredTy::Map(Box::new(InferredTy::Text), Box::new(InferredTy::Int))
+            }
             "追加" | "排序" | "去重" | "切片" | "所有值" => {
                 InferredTy::List(Box::new(InferredTy::Unknown))
             }
@@ -1598,7 +1832,123 @@ fn is_builtin(name: &str) -> bool {
             | "写内存整数"
             | "写内存文本"
             | "建回调"
+            // v0.7 内存回收与观测 + 原生并发与安全通道
+            | "内存回收"
+            | "内存统计"
+            | "启动任务"
+            | "等待任务"
+            | "任务完成"
+            | "创建通道"
+            | "发送"
+            | "接收"
+            | "尝试接收"
+            | "关闭通道"
     )
+}
+
+fn extract_adt_match_pattern(
+    pat: &Expr,
+    info: &SemaInfo,
+) -> Option<(String, Vec<(String, InferredTy)>)> {
+    match &pat.kind {
+        ExprKind::Call { callee, args, .. } => {
+            let (_, field_tys) = info.enum_variants.get(callee)?;
+            let short_v = callee
+                .rsplit_once('.')
+                .map(|(_, v)| v)
+                .unwrap_or(callee)
+                .to_string();
+            let mut bindings = Vec::new();
+            for (idx, a) in args.iter().enumerate() {
+                if let ExprKind::Ident(bname) = &a.value.kind {
+                    let ty = field_tys
+                        .get(idx)
+                        .map(|t| InferredTy::from_ast(t, info))
+                        .unwrap_or(InferredTy::Unknown);
+                    bindings.push((bname.clone(), ty));
+                }
+            }
+            Some((short_v, bindings))
+        }
+        ExprKind::Ident(vname) => {
+            if info.enum_variants.contains_key(vname) {
+                Some((vname.clone(), Vec::new()))
+            } else {
+                None
+            }
+        }
+        ExprKind::FieldAccess { object, field } => {
+            if let ExprKind::Ident(ename) = &object.kind {
+                let qual = format!("{}.{}", ename, field);
+                if info.enum_variants.contains_key(&qual) {
+                    return Some((field.clone(), Vec::new()));
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn infer_method_call(
+    recv_ty: &InferredTy,
+    method: &str,
+    arg_types: &[(Option<&str>, InferredTy, Span)],
+    span: Span,
+    info: &SemaInfo,
+    diags: &mut Vec<Diagnostic>,
+) -> InferredTy {
+    let type_name_opt = match recv_ty {
+        InferredTy::Struct(n) | InferredTy::Adt(n) => Some(n.as_str()),
+        InferredTy::Optional(inner) => match inner.as_ref() {
+            InferredTy::Struct(n) | InferredTy::Adt(n) => Some(n.as_str()),
+            _ => None,
+        },
+        _ => None,
+    };
+    if let Some(tname) = type_name_opt {
+        if let Some(mdecl) = info
+            .impl_methods
+            .get(&(tname.to_string(), method.to_string()))
+        {
+            let non_self_params: Vec<Param> = mdecl
+                .params
+                .iter()
+                .enumerate()
+                .filter(|(i, p)| !(*i == 0 && p.name == "自身"))
+                .map(|(_, p)| p.clone())
+                .collect();
+            let full_name = format!("{}.{}", tname, method);
+            check_param_match(&full_name, &non_self_params, arg_types, span, info, diags);
+            return InferredTy::from_ast(&mdecl.ret_ty, info);
+        }
+        diags.push(Diagnostic::error(
+            "E2014",
+            format!("类型 '{}' 未定义方法 '{}'", tname, method),
+            span,
+        ));
+        return InferredTy::Unknown;
+    }
+
+    match (recv_ty, method) {
+        (InferredTy::Text | InferredTy::List(_) | InferredTy::Map(_, _), "长度") => InferredTy::Int,
+        (InferredTy::Text, "转大写" | "转小写" | "去空白") => InferredTy::Text,
+        (InferredTy::Text, "包含") => InferredTy::Bool,
+        (InferredTy::Text, "分割") => InferredTy::List(Box::new(InferredTy::Text)),
+        (InferredTy::List(_), "追加") => recv_ty.clone(),
+        (InferredTy::List(_), "拼接") => InferredTy::Text,
+        (InferredTy::Map(_, _), "所有键") => InferredTy::List(Box::new(InferredTy::Text)),
+        (InferredTy::Map(_, v), "所有值") => InferredTy::List(v.clone()),
+        (InferredTy::Unknown, _) => InferredTy::Unknown,
+        _ => {
+            diags.push(Diagnostic::error(
+                "E2014",
+                format!("类型 {} 未定义方法 '{}'", recv_ty.display_zh(), method),
+                span,
+            ));
+            InferredTy::Unknown
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1609,6 +1959,7 @@ mod tests {
     fn test_catch_nonexistent_struct_field_and_return_mismatch() {
         let s = StructDecl {
             name: "工单".into(),
+            type_params: Vec::new(),
             doc: None,
             fields: vec![FieldDecl {
                 name: "分类".into(),
@@ -1620,6 +1971,7 @@ mod tests {
         };
         let f = FlowDecl {
             name: "测试".into(),
+            type_params: Vec::new(),
             doc: None,
             params: vec![Param {
                 name: "x".into(),

@@ -23,7 +23,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Build release binaries
         run: cargo build --release -p ling-rt -p ling-cli
-      - name: Package tarball
+      - name: Package tarball (with stdlib & bootstrap)
         run: |
           VER="${GITHUB_REF_NAME}"
           PKG="ling-${VER}-${{ matrix.target }}"
@@ -31,7 +31,7 @@ jobs:
           cp target/release/ling "dist/${PKG}/"
           cp target/release/libling_rt.a "dist/${PKG}/lib/"
           cp README.md LICENSE .env.example "dist/${PKG}/"
-          cp -r docs examples playground "dist/${PKG}/"
+          cp -r docs examples stdlib bootstrap playground "dist/${PKG}/"
           tar -czf "dist/${PKG}.tar.gz" -C dist "${PKG}"
       - uses: actions/upload-artifact@v4
         with:
@@ -55,8 +55,24 @@ jobs:
           name: release-win64
           path: release/*.zip
 
+  build-vsix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Package VS Code extension (.vsix)
+        run: |
+          cd editors/vscode-ling
+          npx --yes @vscode/vsce package --out ../../release/ling-lang-${GITHUB_REF_NAME#v}.vsix
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-vsix
+          path: release/*.vsix
+
   publish-release:
-    needs: [build-unix, build-windows]
+    needs: [build-unix, build-windows, build-vsix]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4

@@ -130,6 +130,28 @@ pub enum MirInst {
         name: String,
         fields: Vec<(String, Reg)>,
     },
+    EnumNew {
+        dst: Reg,
+        type_name: String,
+        variant: String,
+        fields: Vec<Reg>,
+    },
+    EnumIsVariant {
+        dst: Reg,
+        value: Reg,
+        variant: String,
+    },
+    EnumField {
+        dst: Reg,
+        value: Reg,
+        index: usize,
+    },
+    CallMethod {
+        dst: Reg,
+        object: Reg,
+        method: String,
+        args: Vec<Reg>,
+    },
     IndexGet { dst: Reg, target: Reg, index: Reg },
     IndexSet { target: Reg, index: Reg, value: Reg },
     FieldSet {
@@ -449,6 +471,21 @@ pub fn lower(program: &Program, sema: &SemaInfo) -> MirModule {
                 builder.lower_stmts(&f.body);
                 module.functions.push(builder.finish());
             }
+            TopDecl::Impl(im) => {
+                for m in &im.methods {
+                    let mangled = format!("__方法_{}_{}", im.target, m.name);
+                    let mut builder = FuncBuilder::new(
+                        mangled,
+                        m.params.iter().map(|p| p.name.clone()).collect(),
+                        sema,
+                        &mut extra_funcs,
+                        &mut par_counter,
+                    );
+                    builder.init_top_consts(&top_consts);
+                    builder.lower_stmts(&m.body);
+                    module.functions.push(builder.finish());
+                }
+            }
             TopDecl::Test(t) => {
                 let func_name = format!("__test_{}", module.tests.len());
                 let mut builder = FuncBuilder::new(
@@ -724,31 +761,82 @@ impl<'a> FuncBuilder<'a> {
                     for (idx, arm) in arms.iter().enumerate() {
                         let is_last = idx + 1 == arms.len();
                         if let Some(pat) = &arm.pattern {
-                            let pat_reg = self.lower_expr(pat);
-                            let eq_reg = self.alloc_reg();
-                            self.emit(MirInst::Binary {
-                                dst: eq_reg,
-                                op: BinOp::Eq,
-                                left: tgt_reg,
-                                right: pat_reg,
-                            });
-                            let arm_bb = self.new_block();
-                            let next_bb = if is_last { merge_bb } else { self.new_block() };
-                            self.terminate(Terminator::Branch {
-                                cond: eq_reg,
-                                then_bb: arm_bb,
-                                else_bb: next_bb,
-                            });
-                            self.switch_to(arm_bb);
-                            self.lower_stmts(&arm.body);
-                            if !self.terminated {
-                                any_falls = true;
-                                self.terminate(Terminator::Jump { target: merge_bb });
-                            }
-                            if !is_last {
-                                self.switch_to(next_bb);
+                            if let Some((variant_name, bindings)) =
+                                self.extract_adt_match_pattern(pat)
+                            {
+                                let eq_reg = self.alloc_reg();
+                                self.emit(MirInst::EnumIsVariant {
+                                    dst: eq_reg,
+                                    value: tgt_reg,
+                                    variant: variant_name,
+                                });
+                                let arm_bb = self.new_block();
+                                let next_bb = if is_last { merge_bb } else { self.new_block() };
+                                self.terminate(Terminator::Branch {
+                                    cond: eq_reg,
+                                    then_bb: arm_bb,
+                                    else_bb: next_bb,
+                                });
+                                self.switch_to(arm_bb);
+                                // 解构绑定变体载荷字段到本分支局部变量
+                                let mut saved_vars = Vec::new();
+                                for (fidx, bname) in bindings.iter().enumerate() {
+                                    if bname != "_" {
+                                        let freg = self.alloc_reg();
+                                        self.emit(MirInst::EnumField {
+                                            dst: freg,
+                                            value: tgt_reg,
+                                            index: fidx,
+                                        });
+                                        let prev = self.vars.insert(bname.clone(), freg);
+                                        saved_vars.push((bname.clone(), prev));
+                                    }
+                                }
+                                self.lower_stmts(&arm.body);
+                                // 恢复外层同名变量绑定，避免分支解构泄漏覆盖外层
+                                for (bname, prev) in saved_vars {
+                                    if let Some(old_r) = prev {
+                                        self.vars.insert(bname, old_r);
+                                    } else {
+                                        self.vars.remove(&bname);
+                                    }
+                                }
+                                if !self.terminated {
+                                    any_falls = true;
+                                    self.terminate(Terminator::Jump { target: merge_bb });
+                                }
+                                if !is_last {
+                                    self.switch_to(next_bb);
+                                } else {
+                                    any_falls = true;
+                                }
                             } else {
-                                any_falls = true;
+                                let pat_reg = self.lower_expr(pat);
+                                let eq_reg = self.alloc_reg();
+                                self.emit(MirInst::Binary {
+                                    dst: eq_reg,
+                                    op: BinOp::Eq,
+                                    left: tgt_reg,
+                                    right: pat_reg,
+                                });
+                                let arm_bb = self.new_block();
+                                let next_bb = if is_last { merge_bb } else { self.new_block() };
+                                self.terminate(Terminator::Branch {
+                                    cond: eq_reg,
+                                    then_bb: arm_bb,
+                                    else_bb: next_bb,
+                                });
+                                self.switch_to(arm_bb);
+                                self.lower_stmts(&arm.body);
+                                if !self.terminated {
+                                    any_falls = true;
+                                    self.terminate(Terminator::Jump { target: merge_bb });
+                                }
+                                if !is_last {
+                                    self.switch_to(next_bb);
+                                } else {
+                                    any_falls = true;
+                                }
                             }
                         } else {
                             // `默认` 分支直接执行
@@ -1161,6 +1249,21 @@ impl<'a> FuncBuilder<'a> {
             ExprKind::Ident(name) => {
                 if let Some(&r) = self.vars.get(name) {
                     r
+                } else if let Some((enum_name, fields)) = self.sema.enum_variants.get(name) {
+                    if fields.is_empty() {
+                        let dst = self.alloc_reg();
+                        self.emit(MirInst::EnumNew {
+                            dst,
+                            type_name: enum_name.clone(),
+                            variant: name.clone(),
+                            fields: Vec::new(),
+                        });
+                        dst
+                    } else {
+                        let dst = self.alloc_reg();
+                        self.emit(MirInst::ConstNull { dst });
+                        dst
+                    }
                 } else if let Some(fdecl) = self.sema.flows.get(name) {
                     let dst = self.alloc_reg();
                     self.emit(MirInst::MakeClosure {
@@ -1223,11 +1326,25 @@ impl<'a> FuncBuilder<'a> {
                 dst
             }
             ExprKind::FieldAccess { object, field } => {
-                // 支持命名空间常量访问 `模块.常量名`
+                // 支持命名空间常量访问 `模块.常量名` 及代数枚举无参变体 `枚举名.变体名`
                 if let ExprKind::Ident(mod_name) = &object.kind {
                     let qual = format!("{}.{}", mod_name, field);
                     if let Some(&r) = self.vars.get(&qual) {
                         return r;
+                    }
+                    if !self.vars.contains_key(mod_name) {
+                        if let Some((enum_name, fields)) = self.sema.enum_variants.get(&qual) {
+                            if fields.is_empty() {
+                                let dst = self.alloc_reg();
+                                self.emit(MirInst::EnumNew {
+                                    dst,
+                                    type_name: enum_name.clone(),
+                                    variant: field.clone(),
+                                    fields: Vec::new(),
+                                });
+                                return dst;
+                            }
+                        }
                     }
                 }
                 let obj = self.lower_expr(object);
@@ -1381,6 +1498,22 @@ impl<'a> FuncBuilder<'a> {
                 args,
                 is_tool,
             } => self.lower_call(callee, args, *is_tool),
+            ExprKind::MethodCall {
+                object,
+                method,
+                args,
+            } => {
+                let obj = self.lower_expr(object);
+                let arg_regs: Vec<Reg> = args.iter().map(|a| self.lower_expr(&a.value)).collect();
+                let dst = self.alloc_reg();
+                self.emit(MirInst::CallMethod {
+                    dst,
+                    object: obj,
+                    method: method.clone(),
+                    args: arg_regs,
+                });
+                dst
+            }
             ExprKind::Pipe {
                 input,
                 callee,
@@ -1750,6 +1883,36 @@ impl<'a> FuncBuilder<'a> {
                 flow_name: callee.to_string(),
                 args: pos_args,
             });
+        } else if let Some((enum_name, _)) = self.sema.enum_variants.get(callee) {
+            let short_v = callee
+                .rsplit_once('.')
+                .map(|(_, v)| v)
+                .unwrap_or(callee)
+                .to_string();
+            let field_regs = lowered_args.into_iter().map(|(_, r)| r).collect();
+            self.emit(MirInst::EnumNew {
+                dst,
+                type_name: enum_name.clone(),
+                variant: short_v,
+                fields: field_regs,
+            });
+        } else if let Some((recv_name, method_name)) = callee.split_once('.') {
+            if let Some(&recv_reg) = self.vars.get(recv_name) {
+                let pos_args = lowered_args.into_iter().map(|(_, r)| r).collect();
+                self.emit(MirInst::CallMethod {
+                    dst,
+                    object: recv_reg,
+                    method: method_name.to_string(),
+                    args: pos_args,
+                });
+            } else {
+                let pos_args = lowered_args.into_iter().map(|(_, r)| r).collect();
+                self.emit(MirInst::CallBuiltin {
+                    dst,
+                    name: callee.to_string(),
+                    args: pos_args,
+                });
+            }
         } else if let Some(&callee_reg) = self.vars.get(callee) {
             let pos_args = lowered_args.into_iter().map(|(_, r)| r).collect();
             self.emit(MirInst::CallClosure {
@@ -1766,6 +1929,46 @@ impl<'a> FuncBuilder<'a> {
             });
         }
         dst
+    }
+
+    fn extract_adt_match_pattern(&self, pat: &Expr) -> Option<(String, Vec<String>)> {
+        match &pat.kind {
+            ExprKind::Call { callee, args, .. } => {
+                if self.sema.enum_variants.contains_key(callee) {
+                    let short_v = callee
+                        .rsplit_once('.')
+                        .map(|(_, v)| v)
+                        .unwrap_or(callee)
+                        .to_string();
+                    let bindings = args
+                        .iter()
+                        .map(|a| match &a.value.kind {
+                            ExprKind::Ident(n) => n.clone(),
+                            _ => "_".to_string(),
+                        })
+                        .collect();
+                    return Some((short_v, bindings));
+                }
+                None
+            }
+            ExprKind::Ident(vname) => {
+                if self.sema.enum_variants.contains_key(vname) {
+                    Some((vname.clone(), Vec::new()))
+                } else {
+                    None
+                }
+            }
+            ExprKind::FieldAccess { object, field } => {
+                if let ExprKind::Ident(ename) = &object.kind {
+                    let qual = format!("{}.{}", ename, field);
+                    if self.sema.enum_variants.contains_key(&qual) {
+                        return Some((field.clone(), Vec::new()));
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
     }
 
     fn fill_default_named_args(

@@ -220,6 +220,10 @@ fn py_type(ty: &TypeExpr) -> String {
         TypeExpr::Float => "float".into(),
         TypeExpr::Bool => "bool".into(),
         TypeExpr::Named(n) => n.clone(),
+        TypeExpr::Generic { name, args } => {
+            format!("{}[{}]", name, args.iter().map(py_type).collect::<Vec<_>>().join(", "))
+        }
+        TypeExpr::EnumVariants(_) => "dict[str, Any]".into(),
         TypeExpr::Literal(s) => format!("Literal[{:?}]", s),
         TypeExpr::IntRange { min, max } => {
             format!("Annotated[int, Field(ge={}, le={})]", min, max)
@@ -251,6 +255,14 @@ fn ts_type(ty: &TypeExpr) -> String {
         TypeExpr::Int | TypeExpr::IntRange { .. } | TypeExpr::Float => "number".into(),
         TypeExpr::Bool => "boolean".into(),
         TypeExpr::Named(n) => n.clone(),
+        TypeExpr::Generic { name, args } => {
+            format!("{}<{}>", name, args.iter().map(ts_type).collect::<Vec<_>>().join(", "))
+        }
+        TypeExpr::EnumVariants(vars) => vars
+            .iter()
+            .map(|v| format!("{{ 变体: {:?}; 载荷: any[] }}", v.name))
+            .collect::<Vec<_>>()
+            .join(" | "),
         TypeExpr::Literal(s) => format!("{:?}", s),
         TypeExpr::List(inner) => format!("{}[]", ts_type(inner)),
         TypeExpr::Map(k, v) => format!("Record<{}, {}>", ts_type(k), ts_type(v)),
@@ -268,6 +280,8 @@ fn zod_type(ty: &TypeExpr) -> String {
         TypeExpr::Float => "z.number()".into(),
         TypeExpr::Bool => "z.boolean()".into(),
         TypeExpr::Named(n) => format!("{}Schema", n),
+        TypeExpr::Generic { name, .. } => format!("{}Schema", name),
+        TypeExpr::EnumVariants(_) => "z.object({ 变体: z.string(), 载荷: z.array(z.any()) })".into(),
         TypeExpr::Literal(s) => format!("z.literal({:?})", s),
         TypeExpr::List(inner) => format!("z.array({})", zod_type(inner)),
         TypeExpr::Map(_, v) => format!("z.record(z.string(), {})", zod_type(v)),

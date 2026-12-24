@@ -1,3 +1,4 @@
+mod conc;
 mod db;
 mod ffi;
 mod gui;
@@ -51,6 +52,7 @@ pub fn call_registered_fn(name: &str, args: &[LingVal]) -> Result<LingVal, Strin
         .and_then(|g| g.get(name).copied())
         .ok_or_else(|| format!("未找到已注册的灵语回调函数 '{}'", name))?;
     let (addr, param_count) = entry;
+    let gc_mark = gc_scope_enter();
     let handles: Vec<i64> = args.iter().cloned().map(alloc_value).collect();
     let g = |i: usize| handles.get(i).copied().unwrap_or(0);
     let ret_h = unsafe {
@@ -84,10 +86,15 @@ pub fn call_registered_fn(name: &str, args: &[LingVal]) -> Result<LingVal, Strin
                     std::mem::transmute(addr);
                 f(g(0), g(1), g(2), g(3), g(4), g(5))
             }
-            n => return Err(format!("回调函数 '{}' 参数过多（{} > 6）", name, n)),
+            n => {
+                gc_scope_leave(gc_mark);
+                return Err(format!("回调函数 '{}' 参数过多（{} > 6）", name, n));
+            }
         }
     };
-    Ok(read_value(ret_h))
+    let ret_val = read_value(ret_h);
+    gc_scope_leave(gc_mark);
+    Ok(ret_val)
 }
 
 #[no_mangle]
@@ -114,6 +121,11 @@ pub enum LingVal {
     Struct {
         name: String,
         fields: HashMap<String, LingVal>,
+    },
+    Enum {
+        type_name: String,
+        variant: String,
+        fields: Vec<LingVal>,
     },
     Closure {
         fn_ptr: usize,
@@ -151,6 +163,17 @@ impl LingVal {
                 pairs.sort();
                 format!("{} {{ {} }}", name, pairs.join(", "))
             }
+            LingVal::Enum {
+                variant, fields, ..
+            } => {
+                if fields.is_empty() {
+                    variant.clone()
+                } else {
+                    let inner: Vec<String> =
+                        fields.iter().map(|v| v.to_display_string()).collect();
+                    format!("{}（{}）", variant, inner.join("，"))
+                }
+            }
             LingVal::Closure { .. } => "<函数>".into(),
         }
     }
@@ -165,6 +188,7 @@ impl LingVal {
             LingVal::List(l) => !l.is_empty(),
             LingVal::Map(m) => !m.is_empty(),
             LingVal::Struct { .. } => true,
+            LingVal::Enum { .. } => true,
             LingVal::Closure { .. } => true,
         }
     }
@@ -231,6 +255,11 @@ struct RtContext {
     module: MirModule,
     config: RuntimeConfig,
     heap: Vec<LingVal>,
+    free_slots: Vec<usize>,
+    gc_scope_stack: Vec<usize>,
+    gc_cycles: u64,
+    gc_reclaimed: u64,
+    gc_peak_slots: usize,
     staged_args: Vec<(Option<String>, i64)>,
     parallel_jobs: Vec<ParallelJob>,
     parallel_results: Vec<i64>,
@@ -247,6 +276,11 @@ impl RtContext {
             module,
             config,
             heap: vec![LingVal::Null],
+            free_slots: Vec::new(),
+            gc_scope_stack: Vec::new(),
+            gc_cycles: 0,
+            gc_reclaimed: 0,
+            gc_peak_slots: 1,
             staged_args: Vec::new(),
             parallel_jobs: Vec::new(),
             parallel_results: Vec::new(),
@@ -259,8 +293,17 @@ impl RtContext {
     }
 
     fn alloc(&mut self, val: LingVal) -> i64 {
+        if let Some(slot) = self.free_slots.pop() {
+            if slot > 0 && slot < self.heap.len() {
+                self.heap[slot] = val;
+                return slot as i64;
+            }
+        }
         let id = self.heap.len() as i64;
         self.heap.push(val);
+        if self.heap.len() > self.gc_peak_slots {
+            self.gc_peak_slots = self.heap.len();
+        }
         id
     }
 
@@ -269,6 +312,76 @@ impl RtContext {
             .get(handle as usize)
             .cloned()
             .unwrap_or(LingVal::Null)
+    }
+
+    fn scope_enter(&mut self) -> usize {
+        let mark = self.heap.len();
+        self.gc_scope_stack.push(mark);
+        mark
+    }
+
+    fn scope_leave(&mut self, mark: usize) -> usize {
+        if let Some(top) = self.gc_scope_stack.last().copied() {
+            if top == mark {
+                self.gc_scope_stack.pop();
+            }
+        }
+        let mut reclaimed = 0usize;
+        if self.heap.len() > mark && mark >= 1 {
+            reclaimed = self.heap.len() - mark;
+            self.heap.truncate(mark);
+            self.free_slots.retain(|&s| s < mark);
+            if self.heap.capacity() > 4096 && self.heap.capacity() > self.heap.len() * 4 {
+                self.heap.shrink_to(self.heap.len().max(256));
+            }
+            self.gc_cycles += 1;
+            self.gc_reclaimed += reclaimed as u64;
+        }
+        reclaimed
+    }
+
+    fn gc_collect(&mut self) -> HashMap<String, LingVal> {
+        let mut reclaimed = 0usize;
+        // 清理末尾连续空槽（保留 0 号永久 Null 槽位）
+        while self.heap.len() > 1 {
+            let last_idx = self.heap.len() - 1;
+            if let Some(pos) = self.free_slots.iter().position(|&s| s == last_idx) {
+                self.free_slots.swap_remove(pos);
+                self.heap.pop();
+                reclaimed += 1;
+            } else {
+                break;
+            }
+        }
+        if self.heap.capacity() > 1024 && self.heap.capacity() > self.heap.len() * 2 {
+            self.heap.shrink_to(self.heap.len().max(256));
+        }
+        if self.staged_args.capacity() > 256 && self.staged_args.is_empty() {
+            self.staged_args.shrink_to(32);
+        }
+        if self.parallel_results.capacity() > 256 && self.parallel_results.is_empty() {
+            self.parallel_results.shrink_to(32);
+        }
+        self.gc_cycles += 1;
+        self.gc_reclaimed += reclaimed as u64;
+
+        let mut stats = self.gc_stats();
+        stats.insert("本次回收".into(), LingVal::Int(reclaimed as i64));
+        stats
+    }
+
+    fn gc_stats(&self) -> HashMap<String, LingVal> {
+        let active = self.heap.len().saturating_sub(1 + self.free_slots.len());
+        let mut map = HashMap::new();
+        map.insert("活跃句柄".into(), LingVal::Int(active as i64));
+        map.insert("空闲槽位".into(), LingVal::Int(self.free_slots.len() as i64));
+        map.insert("堆总槽位".into(), LingVal::Int(self.heap.len() as i64));
+        map.insert("堆容量".into(), LingVal::Int(self.heap.capacity() as i64));
+        map.insert("峰值句柄".into(), LingVal::Int(self.gc_peak_slots as i64));
+        map.insert("回收轮次".into(), LingVal::Int(self.gc_cycles as i64));
+        map.insert("累计回收".into(), LingVal::Int(self.gc_reclaimed as i64));
+        map.insert("作用域深度".into(), LingVal::Int(self.gc_scope_stack.len() as i64));
+        map
     }
 }
 
@@ -371,11 +484,51 @@ pub fn get_total_tokens_used() -> u64 {
     })
 }
 
-/// 交互模式每轮结束时执行 Epoch 内存回收（保留多轮会话历史，清空临时堆对象）
+/// 进入确定性内存回收作用域（记录堆水位，供请求/GUI回调/基准迭代退出时零泄漏回收）
+pub fn gc_scope_enter() -> usize {
+    RT_CTX.with(|cell| {
+        cell.borrow_mut()
+            .as_mut()
+            .map(|ctx| ctx.scope_enter())
+            .unwrap_or(1)
+    })
+}
+
+/// 离开内存回收作用域，立即释放该作用域内新分配的所有临时堆句柄并自动收缩容量
+pub fn gc_scope_leave(mark: usize) -> usize {
+    RT_CTX.with(|cell| {
+        cell.borrow_mut()
+            .as_mut()
+            .map(|ctx| ctx.scope_leave(mark))
+            .unwrap_or(0)
+    })
+}
+
+/// 获取当前线程堆内存统计快照
+pub fn get_gc_stats() -> HashMap<String, LingVal> {
+    RT_CTX.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .map(|ctx| ctx.gc_stats())
+            .unwrap_or_default()
+    })
+}
+
+/// 交互模式 / 长驻服务每轮结束时执行 Epoch 内存回收（保留多轮会话历史，清空临时堆对象）
 pub fn reset_heap_epoch() {
     RT_CTX.with(|cell| {
         if let Some(ctx) = cell.borrow_mut().as_mut() {
+            let reclaimed = ctx.heap.len().saturating_sub(1);
             ctx.heap.truncate(1);
+            ctx.free_slots.clear();
+            ctx.gc_scope_stack.clear();
+            if ctx.heap.capacity() > 4096 {
+                ctx.heap.shrink_to(256);
+            }
+            if reclaimed > 0 {
+                ctx.gc_cycles += 1;
+                ctx.gc_reclaimed += reclaimed as u64;
+            }
             ctx.staged_args.clear();
             ctx.last_error = None;
         }
@@ -772,6 +925,156 @@ pub extern "C" fn ling_rt_struct_set(
             }
         }
     });
+}
+
+fn take_staged_args() -> Vec<(Option<String>, i64)> {
+    RT_CTX.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        guard
+            .as_mut()
+            .map(|ctx| std::mem::take(&mut ctx.staged_args))
+            .unwrap_or_default()
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn ling_rt_enum_new(
+    type_ptr: *const u8,
+    type_len: usize,
+    var_ptr: *const u8,
+    var_len: usize,
+) -> i64 {
+    let type_name = unsafe { str_from_raw(type_ptr, type_len) }.to_string();
+    let variant = unsafe { str_from_raw(var_ptr, var_len) }.to_string();
+    let staged = take_staged_args();
+    let fields: Vec<LingVal> = staged.into_iter().map(|(_, h)| read_value(h)).collect();
+    alloc_value(LingVal::Enum {
+        type_name,
+        variant,
+        fields,
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn ling_rt_enum_is_variant(
+    val_h: i64,
+    var_ptr: *const u8,
+    var_len: usize,
+) -> i64 {
+    let expected = unsafe { str_from_raw(var_ptr, var_len) };
+    let matched = match read_value(val_h) {
+        LingVal::Enum { variant, .. } => variant == expected,
+        _ => false,
+    };
+    alloc_value(LingVal::Bool(matched))
+}
+
+#[no_mangle]
+pub extern "C" fn ling_rt_enum_field(val_h: i64, index: i64) -> i64 {
+    let val = match read_value(val_h) {
+        LingVal::Enum { fields, .. } => fields
+            .get(index.max(0) as usize)
+            .cloned()
+            .unwrap_or(LingVal::Null),
+        _ => LingVal::Null,
+    };
+    alloc_value(val)
+}
+
+#[no_mangle]
+pub extern "C" fn ling_rt_call_method(
+    obj_h: i64,
+    method_ptr: *const u8,
+    method_len: usize,
+) -> i64 {
+    let method = unsafe { str_from_raw(method_ptr, method_len) }.to_string();
+    let staged = take_staged_args();
+    let extra_args: Vec<LingVal> = staged.iter().map(|&(_, h)| read_value(h)).collect();
+    let obj = read_value(obj_h);
+
+    // 1. 优先分发结构体或代数枚举的 `实现` 绑定方法 `__方法_<类型名>_<方法名>`
+    let type_name_opt = match &obj {
+        LingVal::Struct { name, .. } => Some(name.clone()),
+        LingVal::Enum { type_name, .. } => Some(type_name.clone()),
+        _ => None,
+    };
+    if let Some(tname) = type_name_opt {
+        let mangled = format!("__方法_{}_{}", tname, method);
+        let mut full_args = Vec::with_capacity(1 + extra_args.len());
+        full_args.push(obj.clone());
+        full_args.extend(extra_args.iter().cloned());
+        if let Ok(ret) = call_registered_fn(&mangled, &full_args) {
+            return alloc_value(ret);
+        }
+        // 也支持带命名空间后缀回退（如 `模块.结构`）
+        if let Some((_, short)) = tname.rsplit_once('.') {
+            let short_mangled = format!("__方法_{}_{}", short, method);
+            if let Ok(ret) = call_registered_fn(&short_mangled, &full_args) {
+                return alloc_value(ret);
+            }
+        }
+    }
+
+    // 2. 容器与文本常用内置方法语法糖（如 `文本.长度()`、`列表.追加(x)`、`文本.转大写()`）
+    match (obj, method.as_str()) {
+        (LingVal::Str(s), "长度") => alloc_value(LingVal::Int(s.chars().count() as i64)),
+        (LingVal::Str(s), "转大写") => alloc_value(LingVal::Str(s.to_uppercase())),
+        (LingVal::Str(s), "转小写") => alloc_value(LingVal::Str(s.to_lowercase())),
+        (LingVal::Str(s), "去空白") => alloc_value(LingVal::Str(s.trim().to_string())),
+        (LingVal::Str(s), "包含") => {
+            let sub = extra_args
+                .first()
+                .map(|v| v.to_display_string())
+                .unwrap_or_default();
+            alloc_value(LingVal::Bool(s.contains(&sub)))
+        }
+        (LingVal::Str(s), "分割") => {
+            let sep = extra_args
+                .first()
+                .map(|v| v.to_display_string())
+                .unwrap_or_else(|| ",".into());
+            alloc_value(LingVal::List(
+                s.split(&sep).map(|x| LingVal::Str(x.to_string())).collect(),
+            ))
+        }
+        (LingVal::List(l), "长度") => alloc_value(LingVal::Int(l.len() as i64)),
+        (LingVal::List(_), "追加") => {
+            if let Some(&(_, item_h)) = staged.first() {
+                ling_rt_list_push(obj_h, item_h)
+            } else {
+                obj_h
+            }
+        }
+        (LingVal::List(l), "拼接") => {
+            let sep = extra_args
+                .first()
+                .map(|v| v.to_display_string())
+                .unwrap_or_else(|| ",".into());
+            let out = l
+                .iter()
+                .map(|x| x.to_display_string())
+                .collect::<Vec<_>>()
+                .join(&sep);
+            alloc_value(LingVal::Str(out))
+        }
+        (LingVal::Map(m), "长度") => alloc_value(LingVal::Int(m.len() as i64)),
+        (LingVal::Map(m), "所有键") => {
+            let mut ks: Vec<String> = m.keys().cloned().collect();
+            ks.sort();
+            alloc_value(LingVal::List(ks.into_iter().map(LingVal::Str).collect()))
+        }
+        (LingVal::Map(m), "所有值") => {
+            alloc_value(LingVal::List(m.into_values().collect()))
+        }
+        (other, m) => {
+            record_runtime_error(format!(
+                "类型 '{}' 未定义方法 '{}'",
+                other.to_display_string(),
+                m
+            ));
+            0
+        }
+    }
 }
 
 #[no_mangle]
@@ -2235,6 +2538,92 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
                 }
             }
         }
+        // ==================== v0.7 内存管理与垃圾回收观测 ====================
+        "内存回收" => {
+            let stats = RT_CTX.with(|cell| {
+                cell.borrow_mut()
+                    .as_mut()
+                    .map(|ctx| ctx.gc_collect())
+                    .unwrap_or_default()
+            });
+            alloc_value(LingVal::Map(stats))
+        }
+        "内存统计" => {
+            let stats = get_gc_stats();
+            alloc_value(LingVal::Map(stats))
+        }
+        // ==================== v0.7 原生并发任务与安全通道 ====================
+        "启动任务" => {
+            let callee = args.first().cloned().unwrap_or(LingVal::Null);
+            let task_args = match args.get(1) {
+                Some(LingVal::List(l)) => l.clone(),
+                Some(other) => vec![other.clone()],
+                None => Vec::new(),
+            };
+            match conc::spawn_task(callee, task_args) {
+                Ok(id) => alloc_value(LingVal::Int(id)),
+                Err(e) => {
+                    record_runtime_error(e);
+                    alloc_value(LingVal::Int(0))
+                }
+            }
+        }
+        "等待任务" => {
+            let id = match args.first() {
+                Some(LingVal::Int(i)) => *i,
+                _ => 0,
+            };
+            match conc::await_task(id) {
+                Ok(v) => alloc_value(v),
+                Err(e) => {
+                    record_runtime_error(e);
+                    0
+                }
+            }
+        }
+        "任务完成" => {
+            let id = match args.first() {
+                Some(LingVal::Int(i)) => *i,
+                _ => 0,
+            };
+            alloc_value(LingVal::Bool(conc::task_is_done(id)))
+        }
+        "创建通道" => {
+            let cap = match args.first() {
+                Some(LingVal::Int(i)) => *i,
+                _ => 0,
+            };
+            alloc_value(LingVal::Int(conc::channel_new(cap)))
+        }
+        "发送" => {
+            let id = match args.first() {
+                Some(LingVal::Int(i)) => *i,
+                _ => 0,
+            };
+            let val = args.get(1).cloned().unwrap_or(LingVal::Null);
+            alloc_value(LingVal::Bool(conc::channel_send(id, val)))
+        }
+        "接收" => {
+            let id = match args.first() {
+                Some(LingVal::Int(i)) => *i,
+                _ => 0,
+            };
+            alloc_value(conc::channel_recv(id))
+        }
+        "尝试接收" => {
+            let id = match args.first() {
+                Some(LingVal::Int(i)) => *i,
+                _ => 0,
+            };
+            alloc_value(conc::channel_try_recv(id))
+        }
+        "关闭通道" => {
+            let id = match args.first() {
+                Some(LingVal::Int(i)) => *i,
+                _ => 0,
+            };
+            alloc_value(LingVal::Bool(conc::channel_close(id)))
+        }
         _ => 0,
     }
 }
@@ -2996,6 +3385,20 @@ fn ling_val_to_json(val: &LingVal) -> Value {
             for (k, v) in fields {
                 m.insert(k.clone(), ling_val_to_json(v));
             }
+            Value::Object(m)
+        }
+        LingVal::Enum {
+            type_name,
+            variant,
+            fields,
+        } => {
+            let mut m = Map::new();
+            m.insert("__枚举".into(), Value::String(type_name.clone()));
+            m.insert("变体".into(), Value::String(variant.clone()));
+            m.insert(
+                "载荷".into(),
+                Value::Array(fields.iter().map(ling_val_to_json).collect()),
+            );
             Value::Object(m)
         }
         LingVal::Closure { .. } => Value::String("<函数>".into()),
@@ -3803,7 +4206,7 @@ fn type_to_sap(ty: &TypeExpr, structs: &HashMap<String, StructMeta>) -> SapType 
                 SapType::Text
             }
         }
-        TypeExpr::Named(name) => {
+        TypeExpr::Named(name) | TypeExpr::Generic { name, .. } => {
             if let Some(s) = structs.get(name) {
                 SapType::Struct(SapStruct {
                     name: s.name.clone(),
@@ -3820,6 +4223,9 @@ fn type_to_sap(ty: &TypeExpr, structs: &HashMap<String, StructMeta>) -> SapType 
             } else {
                 SapType::Text
             }
+        }
+        TypeExpr::EnumVariants(vars) => {
+            SapType::Enum(vars.iter().map(|v| v.name.clone()).collect())
         }
     }
 }
@@ -4137,4 +4543,42 @@ fn invoke_aot_once(entry_fn: *const u8, param_count: i64, cli_args: &[String]) -
     let val = read_value(ret_handle);
     println!("\n=> 输出结果:\n{}", val.to_display_string());
     0
+}
+
+#[cfg(test)]
+mod gc_tests {
+    use super::*;
+
+    #[test]
+    fn test_scoped_gc_reclaims_transient_handles_without_leak() {
+        let empty_mir = MirModule {
+            models: HashMap::new(),
+            policies: HashMap::new(),
+            structs: HashMap::new(),
+            tasks: HashMap::new(),
+            tools: HashMap::new(),
+            functions: Vec::new(),
+            tests: Vec::new(),
+        };
+        init_runtime(empty_mir, RuntimeConfig::default());
+        let persistent = alloc_value(LingVal::Str("常驻对象".into()));
+
+        // 模拟长驻服务 / GUI 连续执行 2000 次请求，每次分配 50 个临时对象
+        for round in 0..2000 {
+            let mark = gc_scope_enter();
+            for j in 0..50 {
+                let _ = alloc_value(LingVal::Str(format!("req-{}-{}", round, j)));
+            }
+            let reclaimed = gc_scope_leave(mark);
+            assert_eq!(reclaimed, 50);
+        }
+
+        // 常驻对象完好无损，且堆总槽位保持恒定（2 = Null + persistent）
+        assert_eq!(read_value(persistent), LingVal::Str("常驻对象".into()));
+        let stats = get_gc_stats();
+        assert_eq!(stats.get("堆总槽位"), Some(&LingVal::Int(2)));
+        assert_eq!(stats.get("活跃句柄"), Some(&LingVal::Int(1)));
+        assert_eq!(stats.get("回收轮次"), Some(&LingVal::Int(2000)));
+        assert_eq!(stats.get("累计回收"), Some(&LingVal::Int(100_000)));
+    }
 }

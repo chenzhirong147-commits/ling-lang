@@ -368,6 +368,22 @@ fn register_runtime_symbols(builder: &mut JITBuilder) {
         "ling_rt_call_closure",
         ling_rt::ling_rt_call_closure as *const u8,
     );
+    builder.symbol(
+        "ling_rt_enum_new",
+        ling_rt::ling_rt_enum_new as *const u8,
+    );
+    builder.symbol(
+        "ling_rt_enum_is_variant",
+        ling_rt::ling_rt_enum_is_variant as *const u8,
+    );
+    builder.symbol(
+        "ling_rt_enum_field",
+        ling_rt::ling_rt_enum_field as *const u8,
+    );
+    builder.symbol(
+        "ling_rt_call_method",
+        ling_rt::ling_rt_call_method as *const u8,
+    );
 }
 
 struct RuntimeFuncs {
@@ -405,6 +421,10 @@ struct RuntimeFuncs {
     par_map: FuncId,
     make_closure: FuncId,
     call_closure: FuncId,
+    enum_new: FuncId,
+    enum_is_variant: FuncId,
+    enum_field: FuncId,
+    call_method: FuncId,
 }
 
 impl RuntimeFuncs {
@@ -545,6 +565,30 @@ impl RuntimeFuncs {
                 &[types::I64],
                 Some(types::I64),
             )?,
+            enum_new: decl(
+                module,
+                "ling_rt_enum_new",
+                &[ptr_ty, ptr_ty, ptr_ty, ptr_ty],
+                Some(types::I64),
+            )?,
+            enum_is_variant: decl(
+                module,
+                "ling_rt_enum_is_variant",
+                &[types::I64, ptr_ty, ptr_ty],
+                Some(types::I64),
+            )?,
+            enum_field: decl(
+                module,
+                "ling_rt_enum_field",
+                &[types::I64, types::I64],
+                Some(types::I64),
+            )?,
+            call_method: decl(
+                module,
+                "ling_rt_call_method",
+                &[types::I64, ptr_ty, ptr_ty],
+                Some(types::I64),
+            )?,
         })
     }
 }
@@ -672,6 +716,74 @@ fn compile_func<M: Module>(
                         fb.ins().call(set_ref, &[obj_val, fptr, flen, fv]);
                     }
                     fb.def_var(vars[*dst as usize], obj_val);
+                }
+                MirInst::EnumNew {
+                    dst,
+                    type_name,
+                    variant,
+                    fields,
+                } => {
+                    let clear_ref = module.declare_func_in_func(rt.arg_clear, fb.func);
+                    fb.ins().call(clear_ref, &[]);
+                    if !fields.is_empty() {
+                        let push_ref = module.declare_func_in_func(rt.arg_push, fb.func);
+                        let null_ptr = fb.ins().iconst(ptr_ty, 0);
+                        let zero_len = fb.ins().iconst(ptr_ty, 0);
+                        for f in fields {
+                            let fv = fb.use_var(vars[*f as usize]);
+                            fb.ins().call(push_ref, &[null_ptr, zero_len, fv]);
+                        }
+                    }
+                    let (tptr, tlen) = emit_str_slice(module, &mut fb, ptr_ty, str_pool, type_name)?;
+                    let (vptr, vlen) = emit_str_slice(module, &mut fb, ptr_ty, str_pool, variant)?;
+                    let fref = module.declare_func_in_func(rt.enum_new, fb.func);
+                    let call = fb.ins().call(fref, &[tptr, tlen, vptr, vlen]);
+                    let res = fb.inst_results(call)[0];
+                    fb.def_var(vars[*dst as usize], res);
+                }
+                MirInst::EnumIsVariant {
+                    dst,
+                    value,
+                    variant,
+                } => {
+                    let (vptr, vlen) = emit_str_slice(module, &mut fb, ptr_ty, str_pool, variant)?;
+                    let fref = module.declare_func_in_func(rt.enum_is_variant, fb.func);
+                    let vv = fb.use_var(vars[*value as usize]);
+                    let call = fb.ins().call(fref, &[vv, vptr, vlen]);
+                    let res = fb.inst_results(call)[0];
+                    fb.def_var(vars[*dst as usize], res);
+                }
+                MirInst::EnumField { dst, value, index } => {
+                    let fref = module.declare_func_in_func(rt.enum_field, fb.func);
+                    let vv = fb.use_var(vars[*value as usize]);
+                    let idx_imm = fb.ins().iconst(types::I64, *index as i64);
+                    let call = fb.ins().call(fref, &[vv, idx_imm]);
+                    let res = fb.inst_results(call)[0];
+                    fb.def_var(vars[*dst as usize], res);
+                }
+                MirInst::CallMethod {
+                    dst,
+                    object,
+                    method,
+                    args,
+                } => {
+                    let clear_ref = module.declare_func_in_func(rt.arg_clear, fb.func);
+                    fb.ins().call(clear_ref, &[]);
+                    if !args.is_empty() {
+                        let push_ref = module.declare_func_in_func(rt.arg_push, fb.func);
+                        let null_ptr = fb.ins().iconst(ptr_ty, 0);
+                        let zero_len = fb.ins().iconst(ptr_ty, 0);
+                        for a in args {
+                            let av = fb.use_var(vars[*a as usize]);
+                            fb.ins().call(push_ref, &[null_ptr, zero_len, av]);
+                        }
+                    }
+                    let (mptr, mlen) = emit_str_slice(module, &mut fb, ptr_ty, str_pool, method)?;
+                    let fref = module.declare_func_in_func(rt.call_method, fb.func);
+                    let ov = fb.use_var(vars[*object as usize]);
+                    let call = fb.ins().call(fref, &[ov, mptr, mlen]);
+                    let res = fb.inst_results(call)[0];
+                    fb.def_var(vars[*dst as usize], res);
                 }
                 MirInst::IndexGet { dst, target, index } => {
                     let fref = module.declare_func_in_func(rt.index_get, fb.func);

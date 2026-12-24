@@ -1,5 +1,77 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DepSpec {
+    Path(String),
+    Git { url: String, rev: Option<String> },
+    Url(String),
+}
+
+impl DepSpec {
+    pub fn to_toml_value(&self) -> String {
+        match self {
+            DepSpec::Path(p) => format!("{{ path = \"{}\" }}", p.replace('\\', "/")),
+            DepSpec::Git { url, rev: Some(r) } => {
+                format!("{{ git = \"{}\", rev = \"{}\" }}", url, r)
+            }
+            DepSpec::Git { url, rev: None } => format!("{{ git = \"{}\" }}", url),
+            DepSpec::Url(u) => format!("{{ url = \"{}\" }}", u),
+        }
+    }
+
+    pub fn parse_value(raw: &str) -> Self {
+        let s = raw.trim();
+        if s.starts_with('{') && s.ends_with('}') {
+            let inner = &s[1..s.len() - 1];
+            let mut path_v = None;
+            let mut git_v = None;
+            let mut rev_v = None;
+            let mut url_v = None;
+            for part in inner.split(',') {
+                if let Some((k, v)) = part.split_once('=') {
+                    let kk = k.trim().to_lowercase();
+                    let vv = v.trim().trim_matches('"').trim_matches('\'').to_string();
+                    match kk.as_str() {
+                        "path" | "路径" => path_v = Some(vv),
+                        "git" => git_v = Some(vv),
+                        "rev" | "branch" | "tag" | "版本" => rev_v = Some(vv),
+                        "url" | "链接" => url_v = Some(vv),
+                        _ => {}
+                    }
+                }
+            }
+            if let Some(p) = path_v {
+                return DepSpec::Path(p);
+            }
+            if let Some(g) = git_v {
+                return DepSpec::Git { url: g, rev: rev_v };
+            }
+            if let Some(u) = url_v {
+                return DepSpec::Url(u);
+            }
+        }
+        let cleaned = s.trim_matches('"').trim_matches('\'').to_string();
+        if cleaned.ends_with(".git") || cleaned.starts_with("git@") {
+            DepSpec::Git {
+                url: cleaned,
+                rev: None,
+            }
+        } else if cleaned.starts_with("http://") || cleaned.starts_with("https://") {
+            if cleaned.ends_with(".ling") {
+                DepSpec::Url(cleaned)
+            } else {
+                DepSpec::Git {
+                    url: cleaned,
+                    rev: None,
+                }
+            }
+        } else {
+            DepSpec::Path(cleaned)
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct LingManifest {
@@ -12,6 +84,7 @@ pub struct LingManifest {
     pub serve_cache: bool,
     pub serve_watch: bool,
     pub serve_sessions_dir: Option<String>,
+    pub dependencies: BTreeMap<String, DepSpec>,
 }
 
 impl Default for LingManifest {
@@ -26,13 +99,17 @@ impl Default for LingManifest {
             serve_cache: false,
             serve_watch: false,
             serve_sessions_dir: None,
+            dependencies: BTreeMap::new(),
         }
     }
 }
 
 impl LingManifest {
     pub fn load_from_cwd() -> Option<Self> {
-        let p = Path::new("ling.toml");
+        Self::load_from_path(Path::new("ling.toml"))
+    }
+
+    pub fn load_from_path(p: &Path) -> Option<Self> {
         if !p.exists() {
             return None;
         }
@@ -53,9 +130,15 @@ impl LingManifest {
                 continue;
             }
             if let Some((k, v)) = trimmed.split_once('=') {
-                let key = k.trim().to_lowercase();
+                let raw_key = k.trim().trim_matches('"').trim_matches('\'');
+                let key_lower = raw_key.to_lowercase();
+                if section == "dependencies" || section == "依赖" {
+                    m.dependencies
+                        .insert(raw_key.to_string(), DepSpec::parse_value(v));
+                    continue;
+                }
                 let val = v.trim().trim_matches('"').trim_matches('\'').to_string();
-                match (section.as_str(), key.as_str()) {
+                match (section.as_str(), key_lower.as_str()) {
                     ("project" | "", "name") => m.name = val,
                     ("project" | "", "version") => m.version = val,
                     ("project" | "", "entry") => m.entry = val,
@@ -70,8 +153,12 @@ impl LingManifest {
                             m.serve_port = p;
                         }
                     }
-                    ("serve", "cache") => m.serve_cache = matches!(val.as_str(), "true" | "真" | "1"),
-                    ("serve", "watch") => m.serve_watch = matches!(val.as_str(), "true" | "真" | "1"),
+                    ("serve", "cache") => {
+                        m.serve_cache = matches!(val.as_str(), "true" | "真" | "1")
+                    }
+                    ("serve", "watch") => {
+                        m.serve_watch = matches!(val.as_str(), "true" | "真" | "1")
+                    }
                     ("serve", "sessions_dir") => {
                         if !val.is_empty() {
                             m.serve_sessions_dir = Some(val);
@@ -82,6 +169,37 @@ impl LingManifest {
             }
         }
         m
+    }
+
+    pub fn to_toml_string(&self) -> String {
+        let mut out = String::new();
+        out.push_str("# 灵语（Ling）项目配置文件\n[project]\n");
+        out.push_str(&format!("name = \"{}\"\n", self.name));
+        out.push_str(&format!("version = \"{}\"\n", self.version));
+        out.push_str(&format!("entry = \"{}\"\n", self.entry));
+        if let Some(ref flow) = self.default_flow {
+            out.push_str(&format!("default_flow = \"{}\"\n", flow));
+        }
+        out.push_str("\n[serve]\n");
+        out.push_str(&format!("host = \"{}\"\n", self.serve_host));
+        out.push_str(&format!("port = {}\n", self.serve_port));
+        out.push_str(&format!("cache = {}\n", self.serve_cache));
+        out.push_str(&format!("watch = {}\n", self.serve_watch));
+        if let Some(ref sd) = self.serve_sessions_dir {
+            out.push_str(&format!("sessions_dir = \"{}\"\n", sd));
+        }
+        if !self.dependencies.is_empty() {
+            out.push_str("\n[dependencies]\n");
+            for (name, spec) in &self.dependencies {
+                out.push_str(&format!("{} = {}\n", name, spec.to_toml_value()));
+            }
+        }
+        out
+    }
+
+    pub fn save_to_path(&self, p: &Path) -> Result<(), String> {
+        fs::write(p, self.to_toml_string())
+            .map_err(|e| format!("写入 '{}' 失败: {}", p.display(), e))
     }
 
     pub fn default_template(project_name: &str) -> String {
@@ -98,6 +216,8 @@ host = "127.0.0.1"
 port = 8080
 cache = true
 watch = true
+
+[dependencies]
 "#,
             project_name
         )
@@ -121,6 +241,10 @@ host = "0.0.0.0"
 port = 9000
 cache = true
 watch = true
+
+[dependencies]
+数学扩展 = { path = "./vendor/math_ext" }
+远程工具 = { git = "https://github.com/example/ling-tools.git", rev = "v0.1.0" }
 "#;
         let m = LingManifest::parse(raw);
         assert_eq!(m.name, "demo-ai");
@@ -130,5 +254,16 @@ watch = true
         assert_eq!(m.serve_port, 9000);
         assert!(m.serve_cache);
         assert!(m.serve_watch);
+        assert_eq!(
+            m.dependencies.get("数学扩展"),
+            Some(&DepSpec::Path("./vendor/math_ext".into()))
+        );
+        assert_eq!(
+            m.dependencies.get("远程工具"),
+            Some(&DepSpec::Git {
+                url: "https://github.com/example/ling-tools.git".into(),
+                rev: Some("v0.1.0".into()),
+            })
+        );
     }
 }

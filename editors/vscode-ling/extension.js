@@ -395,6 +395,17 @@ function activate(context) {
     vscode.commands.registerCommand("ling.formatFile", async () => {
       await vscode.commands.executeCommand("editor.action.formatDocument");
     }),
+    vscode.commands.registerCommand("ling.benchFile", () =>
+      runLingSimpleCommand(execPath, "bench", ["-n", "200"])
+    ),
+    vscode.commands.registerCommand("ling.docFile", () =>
+      runLingSimpleCommand(execPath, "doc")
+    ),
+    vscode.debug.registerDebugAdapterDescriptorFactory("ling", {
+      createDebugAdapterDescriptor() {
+        return new vscode.DebugAdapterExecutable(execPath, ["debug"]);
+      },
+    }),
     vscode.languages.registerDocumentFormattingEditProvider("ling", {
       async provideDocumentFormattingEdits(doc) {
         // 先把最新编辑内容同步给 LSP，保证未保存的修改也能即时格式化
@@ -469,6 +480,119 @@ function activate(context) {
             res.range.end.character
           )
         );
+      },
+    }),
+    vscode.languages.registerReferenceProvider("ling", {
+      async provideReferences(doc, pos) {
+        if (client && client.ready) client.didChange(doc);
+        const res = await client.request("textDocument/references", {
+          textDocument: { uri: doc.uri.toString() },
+          position: { line: pos.line, character: pos.character },
+          context: { includeDeclaration: true },
+        });
+        if (!Array.isArray(res)) return [];
+        return res.map(
+          (loc) =>
+            new vscode.Location(
+              vscode.Uri.parse(loc.uri),
+              new vscode.Range(
+                loc.range.start.line,
+                loc.range.start.character,
+                loc.range.end.line,
+                loc.range.end.character
+              )
+            )
+        );
+      },
+    }),
+    vscode.languages.registerRenameProvider("ling", {
+      async prepareRename(doc, pos) {
+        if (client && client.ready) client.didChange(doc);
+        const res = await client.request("textDocument/prepareRename", {
+          textDocument: { uri: doc.uri.toString() },
+          position: { line: pos.line, character: pos.character },
+        });
+        if (!res || !res.range) return null;
+        return {
+          range: new vscode.Range(
+            res.range.start.line,
+            res.range.start.character,
+            res.range.end.line,
+            res.range.end.character
+          ),
+          placeholder: res.placeholder,
+        };
+      },
+      async provideRenameEdits(doc, pos, newName) {
+        if (client && client.ready) client.didChange(doc);
+        const res = await client.request("textDocument/rename", {
+          textDocument: { uri: doc.uri.toString() },
+          position: { line: pos.line, character: pos.character },
+          newName,
+        });
+        if (!res || !res.changes) return null;
+        const wsEdit = new vscode.WorkspaceEdit();
+        for (const [uriStr, edits] of Object.entries(res.changes)) {
+          const uri = vscode.Uri.parse(uriStr);
+          for (const e of edits) {
+            wsEdit.replace(
+              uri,
+              new vscode.Range(
+                e.range.start.line,
+                e.range.start.character,
+                e.range.end.line,
+                e.range.end.character
+              ),
+              e.newText
+            );
+          }
+        }
+        return wsEdit;
+      },
+    }),
+    vscode.languages.registerCodeActionsProvider("ling", {
+      async provideCodeActions(doc, range, context) {
+        if (client && client.ready) client.didChange(doc);
+        const res = await client.request("textDocument/codeAction", {
+          textDocument: { uri: doc.uri.toString() },
+          range: {
+            start: { line: range.start.line, character: range.start.character },
+            end: { line: range.end.line, character: range.end.character },
+          },
+          context: {
+            diagnostics: (context.diagnostics || []).map((d) => ({
+              message: d.message,
+            })),
+          },
+        });
+        if (!Array.isArray(res)) return [];
+        return res.map((a) => {
+          const action = new vscode.CodeAction(
+            a.title,
+            vscode.CodeActionKind.QuickFix
+          );
+          action.isPreferred = Boolean(a.isPreferred);
+          if (a.edit && a.edit.changes) {
+            const wsEdit = new vscode.WorkspaceEdit();
+            for (const [uriStr, edits] of Object.entries(a.edit.changes)) {
+              const uri = vscode.Uri.parse(uriStr);
+              for (const e of edits) {
+                wsEdit.replace(
+                  uri,
+                  new vscode.Range(
+                    e.range.start.line,
+                    e.range.start.character,
+                    e.range.end.line,
+                    e.range.end.character
+                  ),
+                  e.newText
+                );
+              }
+            }
+            action.edit = wsEdit;
+          }
+          return action;
+        });
       },
     })
   );

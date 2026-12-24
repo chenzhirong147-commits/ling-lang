@@ -32,6 +32,11 @@ pub fn run_lsp_server() {
                             "textDocumentSync": 1,
                             "hoverProvider": true,
                             "definitionProvider": true,
+                            "referencesProvider": true,
+                            "renameProvider": {
+                                "prepareProvider": true
+                            },
+                            "codeActionProvider": true,
                             "documentFormattingProvider": true,
                             "completionProvider": {
                                 "triggerCharacters": [".", "。", ":", "："]
@@ -39,7 +44,7 @@ pub fn run_lsp_server() {
                         },
                         "serverInfo": {
                             "name": "ling-lsp",
-                            "version": "0.6.0"
+                            "version": "0.7.0"
                         }
                     }
                 });
@@ -119,6 +124,49 @@ pub fn run_lsp_server() {
                     .map(|src| compute_formatting_edits(src))
                     .unwrap_or_else(|| json!([]));
                 let resp = json!({ "jsonrpc": "2.0", "id": id, "result": edits });
+                write_lsp_message(&mut writer, &resp);
+            }
+            "textDocument/references" => {
+                let uri = msg["params"]["textDocument"]["uri"].as_str().unwrap_or("");
+                let line = msg["params"]["position"]["line"].as_u64().unwrap_or(0) as usize;
+                let col = msg["params"]["position"]["character"].as_u64().unwrap_or(0) as usize;
+                let refs = docs
+                    .get(uri)
+                    .map(|src| compute_references(uri, src, line, col))
+                    .unwrap_or_else(|| json!([]));
+                let resp = json!({ "jsonrpc": "2.0", "id": id, "result": refs });
+                write_lsp_message(&mut writer, &resp);
+            }
+            "textDocument/prepareRename" => {
+                let uri = msg["params"]["textDocument"]["uri"].as_str().unwrap_or("");
+                let line = msg["params"]["position"]["line"].as_u64().unwrap_or(0) as usize;
+                let col = msg["params"]["position"]["character"].as_u64().unwrap_or(0) as usize;
+                let prep = docs
+                    .get(uri)
+                    .and_then(|src| compute_prepare_rename(src, line, col))
+                    .unwrap_or(Value::Null);
+                let resp = json!({ "jsonrpc": "2.0", "id": id, "result": prep });
+                write_lsp_message(&mut writer, &resp);
+            }
+            "textDocument/rename" => {
+                let uri = msg["params"]["textDocument"]["uri"].as_str().unwrap_or("");
+                let line = msg["params"]["position"]["line"].as_u64().unwrap_or(0) as usize;
+                let col = msg["params"]["position"]["character"].as_u64().unwrap_or(0) as usize;
+                let new_name = msg["params"]["newName"].as_str().unwrap_or("");
+                let edit = docs
+                    .get(uri)
+                    .and_then(|src| compute_rename(uri, src, line, col, new_name))
+                    .unwrap_or(Value::Null);
+                let resp = json!({ "jsonrpc": "2.0", "id": id, "result": edit });
+                write_lsp_message(&mut writer, &resp);
+            }
+            "textDocument/codeAction" => {
+                let uri = msg["params"]["textDocument"]["uri"].as_str().unwrap_or("");
+                let actions = docs
+                    .get(uri)
+                    .map(|src| compute_code_actions(uri, src, &msg["params"]["context"]["diagnostics"]))
+                    .unwrap_or_else(|| json!([]));
+                let resp = json!({ "jsonrpc": "2.0", "id": id, "result": actions });
                 write_lsp_message(&mut writer, &resp);
             }
             _ => {
@@ -445,6 +493,17 @@ fn compute_completions(source: &str, line: usize, col: usize) -> Vec<Value> {
         ("写内存整数", "写内存整数（指针，偏移，值，字节宽）-》 布尔"),
         ("写内存文本", "写内存文本（指针，偏移，文本，宽字符？）-》 整数"),
         ("建回调", "建回调（函数名）-》 整数"),
+        ("内存回收", "内存回收（）-》 映射《文本，整数》"),
+        ("内存统计", "内存统计（）-》 映射《文本，整数》"),
+        ("启动任务", "启动任务（闭包或函数名，参数表？）-》 整数"),
+        ("等待任务", "等待任务（任务句柄）-》 任意"),
+        ("任务完成", "任务完成（任务句柄）-》 布尔"),
+        ("创建通道", "创建通道（容量？）-》 整数"),
+        ("发送", "发送（通道句柄，值）-》 布尔"),
+        ("接收", "接收（通道句柄）-》 任意"),
+        ("尝试接收", "尝试接收（通道句柄）-》 任意"),
+        ("关闭通道", "关闭通道（通道句柄）-》 布尔"),
+        ("实现", "实现 结构体名 ｛ 函数 方法名（自身）... ｝"),
     ] {
         items.push(json!({ "label": bi.0, "kind": 3, "detail": bi.1 }));
     }
@@ -769,6 +828,33 @@ fn format_type_expr(ty: &TypeExpr) -> String {
         TypeExpr::Image => "图片".into(),
         TypeExpr::File => "文件".into(),
         TypeExpr::Named(n) => n.clone(),
+        TypeExpr::Generic { name, args } => format!(
+            "{}《{}》",
+            name,
+            args.iter()
+                .map(format_type_expr)
+                .collect::<Vec<_>>()
+                .join("，")
+        ),
+        TypeExpr::EnumVariants(vars) => vars
+            .iter()
+            .map(|v| {
+                if v.fields.is_empty() {
+                    v.name.clone()
+                } else {
+                    format!(
+                        "{}（{}）",
+                        v.name,
+                        v.fields
+                            .iter()
+                            .map(format_type_expr)
+                            .collect::<Vec<_>>()
+                            .join("，")
+                    )
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" 、 "),
         TypeExpr::Literal(s) => format!("“{}”", s),
         TypeExpr::IntRange { min, max } => format!("{}。。{}", min, max),
         TypeExpr::List(inner) => format!("{}【】", format_type_expr(inner)),
@@ -802,4 +888,211 @@ mod tests {
         let (ln, col) = offset_to_lsp_pos(line, b_offset);
         assert_eq!((ln, col), (0, 3)); // 'a'(1) + '🎉'(2) = 3
     }
+
+    #[test]
+    fn test_lsp_references_rename_and_code_action_quickfix() {
+        let src = "流程 算（原：整数）-》 整数 ｛\n    结果 ＝ 原 ＋ 1\n    返回 结果\n｝\n";
+        let uri = "file:///demo.ling";
+        let refs = compute_references(uri, src, 1, 5);
+        assert_eq!(refs.as_array().unwrap().len(), 2);
+
+        let rename = compute_rename(uri, src, 1, 5, "总和").expect("rename edit");
+        let edits = rename["changes"][uri].as_array().unwrap();
+        assert_eq!(edits.len(), 2);
+        assert_eq!(edits[0]["newText"], "总和");
+
+        let bad_src = "流程 测(x: 整数) -> 整数 {\n    返回 x\n}\n";
+        let diags = json!([{ "message": "[E0010] 纯中文模式不支持英文符号 '('" }]);
+        let actions = compute_code_actions(uri, bad_src, &diags);
+        let arr = actions.as_array().unwrap();
+        assert!(!arr.is_empty());
+        assert!(arr[0]["title"].as_str().unwrap().contains("E0010"));
+    }
+}
+
+fn find_ident_spans(source: &str, target: &str) -> Vec<Span> {
+    if let Ok(tokens) = ling_lexer::tokenize(source) {
+        return tokens
+            .into_iter()
+            .filter_map(|t| match t.kind {
+                ling_lexer::TokenKind::Ident(ref n) if n == target => Some(t.span),
+                _ => None,
+            })
+            .collect();
+    }
+    // 词法有 E0010 错误时回退到标识符边界扫描（跳过注释与引号）
+    let mut spans = Vec::new();
+    let mut idx = 0usize;
+    let bytes = source.as_bytes();
+    while idx < bytes.len() {
+        if let Some(ch) = source[idx..].chars().next() {
+            if ch == '#' || ch == '＃' {
+                while idx < bytes.len() && bytes[idx] != b'\n' {
+                    idx += 1;
+                }
+                continue;
+            }
+            if ch == '“' || ch == '"' {
+                let close = if ch == '“' { '”' } else { '"' };
+                idx += ch.len_utf8();
+                while let Some(c) = source[idx..].chars().next() {
+                    idx += c.len_utf8();
+                    if c == close {
+                        break;
+                    }
+                }
+                continue;
+            }
+            if is_word_char(ch) {
+                let start = idx;
+                while let Some(c) = source[idx..].chars().next() {
+                    if !is_word_char(c) {
+                        break;
+                    }
+                    idx += c.len_utf8();
+                }
+                if &source[start..idx] == target {
+                    spans.push(Span::new(start, idx));
+                }
+                continue;
+            }
+            idx += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    spans
+}
+
+fn span_to_lsp_range(source: &str, span: Span) -> Value {
+    let s = clamp_char_boundary(source, span.start);
+    let e = clamp_char_boundary(source, span.end);
+    let (sl, sc) = offset_to_lsp_pos(source, s);
+    let (el, ec) = offset_to_lsp_pos(source, e);
+    json!({
+        "start": { "line": sl, "character": sc },
+        "end": { "line": el, "character": ec }
+    })
+}
+
+fn compute_references(uri: &str, source: &str, line: usize, col: usize) -> Value {
+    let Some(word) = word_at_position(source, line, col) else {
+        return json!([]);
+    };
+    let locs: Vec<Value> = find_ident_spans(source, &word)
+        .into_iter()
+        .map(|sp| {
+            json!({
+                "uri": uri,
+                "range": span_to_lsp_range(source, sp)
+            })
+        })
+        .collect();
+    json!(locs)
+}
+
+fn compute_prepare_rename(source: &str, line: usize, col: usize) -> Option<Value> {
+    let word = word_at_position(source, line, col)?;
+    let spans = find_ident_spans(source, &word);
+    if spans.is_empty() {
+        return None;
+    }
+    let cursor_off = lsp_pos_to_offset(source, line, col);
+    let target_sp = spans
+        .into_iter()
+        .find(|sp| cursor_off >= sp.start && cursor_off <= sp.end)?;
+    Some(json!({
+        "range": span_to_lsp_range(source, target_sp),
+        "placeholder": word
+    }))
+}
+
+fn compute_rename(
+    uri: &str,
+    source: &str,
+    line: usize,
+    col: usize,
+    new_name: &str,
+) -> Option<Value> {
+    if new_name.trim().is_empty() {
+        return None;
+    }
+    let word = word_at_position(source, line, col)?;
+    let spans = find_ident_spans(source, &word);
+    if spans.is_empty() {
+        return None;
+    }
+    let text_edits: Vec<Value> = spans
+        .into_iter()
+        .map(|sp| {
+            json!({
+                "range": span_to_lsp_range(source, sp),
+                "newText": new_name
+            })
+        })
+        .collect();
+    Some(json!({
+        "changes": {
+            uri: text_edits
+        }
+    }))
+}
+
+fn compute_code_actions(uri: &str, source: &str, diagnostics: &Value) -> Value {
+    let mut actions = Vec::new();
+    let has_e0010 = diagnostics
+        .as_array()
+        .map(|arr| {
+            arr.iter().any(|d| {
+                d["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("E0010") || m.contains("纯中文模式"))
+            })
+        })
+        .unwrap_or(false);
+
+    let formatted = format_source(source, FmtStyle::Zh);
+    if formatted != source {
+        let title = if has_e0010 {
+            "一键修复 [E0010]：将英文符号与注释规范为纯中文格式 (ling fmt)"
+        } else {
+            "规范化灵语中文符号与缩进 (ling fmt)"
+        };
+        let edits = compute_formatting_edits(source);
+        actions.push(json!({
+            "title": title,
+            "kind": "quickfix",
+            "isPreferred": has_e0010,
+            "edit": {
+                "changes": {
+                    uri: edits
+                }
+            }
+        }));
+    }
+    json!(actions)
+}
+
+fn lsp_pos_to_offset(source: &str, target_line: usize, target_utf16_col: usize) -> usize {
+    let mut cur_line = 0usize;
+    let mut line_start = 0usize;
+    for (idx, ch) in source.char_indices() {
+        if cur_line == target_line {
+            break;
+        }
+        if ch == '\n' {
+            cur_line += 1;
+            line_start = idx + 1;
+        }
+    }
+    let mut utf16_col = 0usize;
+    let mut off = line_start;
+    for ch in source[line_start..].chars() {
+        if ch == '\n' || utf16_col >= target_utf16_col {
+            break;
+        }
+        utf16_col += ch.len_utf16();
+        off += ch.len_utf8();
+    }
+    off
 }

@@ -17,7 +17,17 @@ pub enum TopDecl {
     Tool(ToolDecl),
     Task(TaskDecl),
     Flow(FlowDecl),
+    Impl(ImplDecl),
     Test(TestDecl),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImplDecl {
+    pub target: String,
+    #[serde(default)]
+    pub type_params: Vec<String>,
+    pub methods: Vec<FlowDecl>,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -30,6 +40,8 @@ pub struct ImportDecl {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TypeAliasDecl {
     pub name: String,
+    #[serde(default)]
+    pub type_params: Vec<String>,
     pub doc: Option<String>,
     pub ty: TypeExpr,
     pub span: Span,
@@ -67,6 +79,8 @@ pub struct KeyValue {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StructDecl {
     pub name: String,
+    #[serde(default)]
+    pub type_params: Vec<String>,
     pub doc: Option<String>,
     pub fields: Vec<FieldDecl>,
     pub span: Span,
@@ -103,6 +117,8 @@ pub struct TaskDecl {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FlowDecl {
     pub name: String,
+    #[serde(default)]
+    pub type_params: Vec<String>,
     pub doc: Option<String>,
     pub params: Vec<Param>,
     pub ret_ty: TypeExpr,
@@ -140,6 +156,12 @@ pub struct Param {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnumVariantDef {
+    pub name: String,
+    pub fields: Vec<TypeExpr>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TypeExpr {
     Void,
     Text,
@@ -149,6 +171,11 @@ pub enum TypeExpr {
     Image,
     File,
     Named(String),
+    Generic {
+        name: String,
+        args: Vec<TypeExpr>,
+    },
+    EnumVariants(Vec<EnumVariantDef>),
     Literal(String),
     IntRange { min: i64, max: i64 },
     List(Box<TypeExpr>),
@@ -293,6 +320,11 @@ pub enum ExprKind {
         callee: String,
         args: Vec<CallArg>,
         is_tool: bool,
+    },
+    MethodCall {
+        object: Box<Expr>,
+        method: String,
+        args: Vec<CallArg>,
     },
     Pipe {
         input: Box<Expr>,

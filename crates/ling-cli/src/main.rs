@@ -1,7 +1,11 @@
+mod bench;
+mod dap;
+mod doc_gen;
 mod eval;
 mod fmt;
 mod lsp;
 mod manifest;
+mod pkg;
 mod repl;
 mod sdk_gen;
 mod serve;
@@ -33,11 +37,15 @@ fn main() {
             return;
         }
         "-V" | "--version" | "version" => {
-            println!("ling 0.6.0 (灵语纯中文原生 AI 与通用编程语言 / Rust + Cranelift + 闭包 + SQL + GUI + FFI + 6阶段自举)");
+            println!("ling 0.7.0 (灵语纯中文原生 AI 与通用编程语言 / Rust + Cranelift + 方法/泛型/ADT/并发 + GC + 包管理 + DAP/LSP + 7阶段自举)");
             return;
         }
         "lsp" => {
             lsp::run_lsp_server();
+            return;
+        }
+        "debug" | "dap" => {
+            dap::run_dap_server();
             return;
         }
         "repl" => {
@@ -59,6 +67,67 @@ fn main() {
             let dir = args.get(2).map(|s| s.as_str()).unwrap_or("ling-demo");
             if let Err(e) = init_project(dir) {
                 eprintln!("初始化项目失败: {}", e);
+                process::exit(1);
+            }
+            return;
+        }
+        "add" => {
+            let Some(pkg_name) = args.get(2) else {
+                eprintln!("用法: ling add <包名> <本地路径|Git地址|URL> [--rev <分支/标签>]");
+                process::exit(1);
+            };
+            let Some(src_arg) = args.get(3) else {
+                eprintln!("用法: ling add <包名> <本地路径|Git地址|URL> [--rev <分支/标签>]");
+                process::exit(1);
+            };
+            let mut rev: Option<&str> = None;
+            let mut i = 4;
+            while i < args.len() {
+                if (args[i] == "--rev" || args[i] == "--branch" || args[i] == "--tag")
+                    && i + 1 < args.len()
+                {
+                    rev = Some(args[i + 1].as_str());
+                    i += 1;
+                }
+                i += 1;
+            }
+            let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            if let Err(e) = pkg::cmd_add(&cwd, pkg_name, src_arg, rev) {
+                eprintln!("添加依赖失败: {}", e);
+                process::exit(1);
+            }
+            return;
+        }
+        "install" => {
+            let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            if let Err(e) = pkg::cmd_install(&cwd) {
+                eprintln!("安装依赖失败: {}", e);
+                process::exit(1);
+            }
+            return;
+        }
+        "remove" => {
+            let Some(pkg_name) = args.get(2) else {
+                eprintln!("用法: ling remove <包名>");
+                process::exit(1);
+            };
+            let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            if let Err(e) = pkg::cmd_remove(&cwd, pkg_name) {
+                eprintln!("移除依赖失败: {}", e);
+                process::exit(1);
+            }
+            return;
+        }
+        "pkg" => {
+            let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            let sub = args.get(2).map(|s| s.as_str()).unwrap_or("list");
+            let res = match sub {
+                "list" | "ls" | "列表" => pkg::cmd_list(&cwd),
+                "install" | "安装" => pkg::cmd_install(&cwd),
+                other => Err(format!("未知子命令 '{}'，支持: list / install", other)),
+            };
+            if let Err(e) = res {
+                eprintln!("包管理操作失败: {}", e);
                 process::exit(1);
             }
             return;
@@ -93,7 +162,7 @@ fn main() {
                 mir.tools.len(),
                 mir.functions
                     .iter()
-                    .filter(|f| !f.name.starts_with("__test_") && !f.name.starts_with("__par_body_") && !f.name.starts_with("__closure_"))
+                    .filter(|f| !f.name.starts_with("__test_") && !f.name.starts_with("__par_body_") && !f.name.starts_with("__closure_") && !f.name.starts_with("__方法_"))
                     .count(),
                 mir.tests.len()
             );
@@ -228,6 +297,97 @@ fn main() {
                 process::exit(1);
             }
         }
+        "doc" => {
+            let mut out_file: Option<PathBuf> = None;
+            let mut html = false;
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "-o" | "--output" if i + 1 < rest.len() => {
+                        out_file = Some(PathBuf::from(&rest[i + 1]));
+                        i += 1;
+                    }
+                    "--html" => html = true,
+                    _ => {}
+                }
+                i += 1;
+            }
+            if let Some(ref p) = out_file {
+                if p.extension().and_then(|e| e.to_str()) == Some("html") {
+                    html = true;
+                }
+            }
+            match doc_gen::generate_docs(Path::new(file_path), html) {
+                Ok(content) => {
+                    if let Some(out) = out_file {
+                        if let Some(parent) = out.parent() {
+                            if !parent.as_os_str().is_empty() {
+                                let _ = fs::create_dir_all(parent);
+                            }
+                        }
+                        fs::write(&out, &content).unwrap_or_else(|e| {
+                            eprintln!("写入文档 '{}' 失败: {}", out.display(), e);
+                            process::exit(1);
+                        });
+                        println!(
+                            "已生成中文 API 文档 -> {} ({} 字节)",
+                            out.display(),
+                            content.len()
+                        );
+                    } else {
+                        println!("{}", content);
+                    }
+                }
+                Err(e) => {
+                    eprintln!("生成文档失败:\n{}", e);
+                    process::exit(1);
+                }
+            }
+        }
+        "bench" => {
+            let mir = compile_frontend_file(file_path);
+            let mut entry: Option<String> = None;
+            let mut iters: usize = 500;
+            let mut warmup: usize = 20;
+            let mut mock = false;
+            let mut bench_args: Vec<String> = Vec::new();
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--entry" | "-e" if i + 1 < rest.len() => {
+                        entry = Some(rest[i + 1].clone());
+                        i += 1;
+                    }
+                    "--iters" | "-n" if i + 1 < rest.len() => {
+                        iters = rest[i + 1].parse().unwrap_or(500);
+                        i += 1;
+                    }
+                    "--warmup" | "-w" if i + 1 < rest.len() => {
+                        warmup = rest[i + 1].parse().unwrap_or(20);
+                        i += 1;
+                    }
+                    "--arg" if i + 1 < rest.len() => {
+                        bench_args.push(rest[i + 1].clone());
+                        i += 1;
+                    }
+                    "--mock" => mock = true,
+                    other if !other.starts_with('-') => bench_args.push(other.to_string()),
+                    _ => {}
+                }
+                i += 1;
+            }
+            let opts = bench::BenchOptions {
+                entry,
+                iters,
+                warmup,
+                args: bench_args,
+                mock,
+            };
+            if let Err(e) = bench::run_bench(mir, opts) {
+                eprintln!("基准测试失败: {}", e);
+                process::exit(1);
+            }
+        }
         "eval" => {
             let mir = compile_frontend_file(file_path);
             let mut dataset = String::new();
@@ -258,7 +418,7 @@ fn main() {
             let entry_name = entry.unwrap_or_else(|| {
                 mir.functions
                     .iter()
-                    .find(|f| !f.name.starts_with("__test_") && !f.name.starts_with("__par_body_") && !f.name.starts_with("__closure_"))
+                    .find(|f| !f.name.starts_with("__test_") && !f.name.starts_with("__par_body_") && !f.name.starts_with("__closure_") && !f.name.starts_with("__方法_"))
                     .map(|f| f.name.clone())
                     .unwrap_or_else(|| {
                         eprintln!("错误：文件中没有可评测的 `流程` 入口");
@@ -318,7 +478,7 @@ fn main() {
             let entry = opts.entry.unwrap_or_else(|| {
                 mir.functions
                     .iter()
-                    .find(|f| !f.name.starts_with("__test_") && !f.name.starts_with("__par_body_") && !f.name.starts_with("__closure_"))
+                    .find(|f| !f.name.starts_with("__test_") && !f.name.starts_with("__par_body_") && !f.name.starts_with("__closure_") && !f.name.starts_with("__方法_"))
                     .map(|f| f.name.clone())
                     .unwrap_or_else(|| {
                         eprintln!("错误：文件中没有可执行的 `流程` 入口");
@@ -371,7 +531,7 @@ fn main() {
             let entry = opts.entry.unwrap_or_else(|| {
                 mir.functions
                     .iter()
-                    .find(|f| !f.name.starts_with("__test_") && !f.name.starts_with("__par_body_") && !f.name.starts_with("__closure_"))
+                    .find(|f| !f.name.starts_with("__test_") && !f.name.starts_with("__par_body_") && !f.name.starts_with("__closure_") && !f.name.starts_with("__方法_"))
                     .map(|f| f.name.clone())
                     .unwrap_or_else(|| {
                         eprintln!("错误：文件中没有可编译的 `流程` 入口");
@@ -875,17 +1035,21 @@ fn detect_rust_sysroot() -> Result<PathBuf, String> {
 
 fn print_usage() {
     eprintln!(
-        "灵语（Ling）v0.6 原生 AI 与通用编程语言编译器 (Rust + Cranelift JIT/AOT + 闭包 + SQL + GUI + FFI + 6阶段自举)\n\n\
+        "灵语（Ling）v0.7 原生 AI 与通用编程语言编译器 (Rust + Cranelift + 方法/泛型/ADT/并发 + GC + 包管理 + DAP/LSP + 7阶段自举)\n\n\
          用法:\n\
            ling init [项目目录]                          创建灵语起步项目模板（含 ling.toml）\n\
+           ling add <包名> <路径|Git|URL> [--rev 分支]   添加纯 .ling 依赖并写入 ling.toml / ling.lock\n\
+           ling install / remove <包名> / pkg list       还原锁定依赖 / 移除依赖 / 查看依赖清单\n\
            ling repl [--mock] [--cache]                  启动交互式中文 REPL 解释终端\n\
            ling check [文件.ling]                        词法/语法/深度静态类型检查\n\
            ling fmt <文件.ling> [-w]                     统一缩进并自动转换为纯中文符号\n\
+           ling doc <文件或目录> [-o 文档.md|--html]     自动提取 ### 注释生成中文 API 文档\n\
+           ling bench <文件.ling> [-n 500] [--entry 名]  原生 JIT 微基准性能测试（含 P95/P99 与 GC 统计）\n\
            ling eval <文件.ling> --dataset <数据.jsonl>  批量数据集评测（通过率/延迟/Token）\n\
-           ling lsp                                      启动标准 LSP 语言服务器 (stdio)\n\
+           ling lsp / ling debug                         启动标准 LSP 语言服务器 / DAP 交互式调试器 (stdio)\n\
            ling gen <文件.ling> --target python|ts [-o]  生成强类型 Python / TS SDK\n\
            ling run [文件.ling] [选项]                   编译为原生机器码并 JIT 运行\n\
-           ling serve [文件.ling] [-p 8080] [--watch] [--sessions-dir 目录]  启动 REST/OpenAI API 服务（支持多轮 session_id）\n\
+           ling serve [文件.ling] [-p 8080] [--watch] [--sessions-dir 目录]  启动 REST/OpenAI API 服务\n\
            ling build [文件.ling] [-o 产物.exe]          AOT 编译并链接为独立原生可执行文件\n\
            ling test [文件.ling] [--mock] [--cache]      运行内置测试块\n\
            ling dump-ast / dump-ir / dump-clif <文件>    查看 AST / MIR / Cranelift IR\n\

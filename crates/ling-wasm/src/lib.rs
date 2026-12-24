@@ -295,10 +295,13 @@ fn type_expr_to_sap(ty: &TypeExpr, all: &HashMap<String, &StructDecl>) -> SapTyp
                 SapType::Enum(lits)
             }
         }
-        TypeExpr::Named(n) => all
+        TypeExpr::Named(n) | TypeExpr::Generic { name: n, .. } => all
             .get(n)
             .map(|s| struct_to_sap(s, all))
             .unwrap_or(SapType::Text),
+        TypeExpr::EnumVariants(vars) => {
+            SapType::Enum(vars.iter().map(|v| v.name.clone()).collect())
+        }
     }
 }
 

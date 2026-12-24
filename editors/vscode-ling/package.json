@@ -1,12 +1,12 @@
 {
   "name": "ling-lang",
   "displayName": "灵语 (Ling) AI 编程语言",
-  "description": "灵语 (.ling) v0.6 强类型中文原生 AI 与通用编程语言：语法高亮（94 内置原语/闭包/FFI/SQL/GUI）、一键运行/测试/API服务、CodeLens 与原生 LSP",
-  "version": "0.6.0",
+  "description": "灵语 (.ling) v0.7 强类型中文原生 AI 与通用编程语言：语法高亮（104 内置原语/方法/泛型/ADT/并发）、交互式 DAP 断点调试、LSP 重命名/查找引用/一键修复与一键运行/测试/压测/文档",
+  "version": "0.7.0",
   "publisher": "ling-lang",
   "engines": { "vscode": "^1.75.0" },
-  "categories": ["Programming Languages", "Snippets", "Linters"],
-  "activationEvents": ["onLanguage:ling"],
+  "categories": ["Programming Languages", "Debuggers", "Snippets", "Linters"],
+  "activationEvents": ["onLanguage:ling", "onDebugInitialConfigurations", "onDebugResolve:ling"],
   "main": "./extension.js",
   "capabilities": {
     "untrustedWorkspaces": {
@@ -33,6 +33,51 @@
       {
         "language": "ling",
         "path": "./snippets/ling.json"
+      }
+    ],
+    "breakpoints": [
+      { "language": "ling" }
+    ],
+    "debuggers": [
+      {
+        "type": "ling",
+        "label": "灵语调试器 (Ling DAP)",
+        "languages": ["ling"],
+        "configurationAttributes": {
+          "launch": {
+            "required": ["program"],
+            "properties": {
+              "program": {
+                "type": "string",
+                "description": "要调试的 .ling 源文件路径",
+                "default": "${file}"
+              },
+              "entry": {
+                "type": "string",
+                "description": "入口流程/函数名（留空则使用首个流程）"
+              },
+              "stopOnEntry": {
+                "type": "boolean",
+                "description": "启动后是否在第一行暂停",
+                "default": false
+              },
+              "args": {
+                "type": "array",
+                "description": "传递给入口流程的参数列表",
+                "default": []
+              }
+            }
+          }
+        },
+        "initialConfigurations": [
+          {
+            "type": "ling",
+            "request": "launch",
+            "name": "调试当前灵语文件",
+            "program": "${file}",
+            "stopOnEntry": false
+          }
+        ]
       }
     ],
     "commands": [
@@ -65,6 +110,16 @@
         "command": "ling.formatFile",
         "title": "灵语：格式化当前文档 (ling fmt)",
         "icon": "$(symbol-ruler)"
+      },
+      {
+        "command": "ling.benchFile",
+        "title": "灵语：运行性能微基准测试 (ling bench)",
+        "icon": "$(dashboard)"
+      },
+      {
+        "command": "ling.docFile",
+        "title": "灵语：生成中文 API 文档 (ling doc)",
+        "icon": "$(book)"
       }
     ],
     "menus": {
