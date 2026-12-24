@@ -184,6 +184,18 @@ pub enum MirInst {
         captures: Vec<Reg>,
         has_kv: bool,
     },
+    MakeClosure {
+        dst: Reg,
+        func_name: String,
+        param_count: usize,
+        captures: Vec<Reg>,
+        has_captures: bool,
+    },
+    CallClosure {
+        dst: Reg,
+        callee: Reg,
+        args: Vec<Reg>,
+    },
     SemanticCheck {
         dst: Reg,
         target: Reg,
@@ -1149,6 +1161,16 @@ impl<'a> FuncBuilder<'a> {
             ExprKind::Ident(name) => {
                 if let Some(&r) = self.vars.get(name) {
                     r
+                } else if let Some(fdecl) = self.sema.flows.get(name) {
+                    let dst = self.alloc_reg();
+                    self.emit(MirInst::MakeClosure {
+                        dst,
+                        func_name: name.clone(),
+                        param_count: fdecl.params.len(),
+                        captures: Vec::new(),
+                        has_captures: false,
+                    });
+                    dst
                 } else {
                     let dst = self.alloc_reg();
                     self.emit(MirInst::ConstNull { dst });
@@ -1465,6 +1487,70 @@ impl<'a> FuncBuilder<'a> {
                 });
                 dst
             }
+            ExprKind::Lambda { params, body } => {
+                // 捕获外层作用域中不与参数同名的全部变量
+                let mut cap_pairs: Vec<(String, Reg)> = self
+                    .vars
+                    .iter()
+                    .filter(|(k, _)| !params.iter().any(|p| p == *k))
+                    .map(|(k, &r)| (k.clone(), r))
+                    .collect();
+                cap_pairs.sort_by(|a, b| a.0.cmp(&b.0));
+
+                let helper_id = *self.par_counter;
+                *self.par_counter += 1;
+                let helper_name = format!("__closure_{}", helper_id);
+                let caps_param = "__closure_caps".to_string();
+
+                let mut fn_params = params.clone();
+                fn_params.push(caps_param.clone());
+
+                let mut sub = FuncBuilder::new(
+                    helper_name.clone(),
+                    fn_params,
+                    self.sema,
+                    self.extra_funcs,
+                    self.par_counter,
+                );
+                let caps_reg = sub.vars[&caps_param];
+                for (idx, (cap_name, _)) in cap_pairs.iter().enumerate() {
+                    let idx_r = sub.alloc_reg();
+                    sub.emit(MirInst::ConstInt {
+                        dst: idx_r,
+                        value: idx as i64,
+                    });
+                    let slot = sub.alloc_reg();
+                    sub.emit(MirInst::IndexGet {
+                        dst: slot,
+                        target: caps_reg,
+                        index: idx_r,
+                    });
+                    sub.vars.insert(cap_name.clone(), slot);
+                }
+
+                if let Some((Stmt::Expr { expr: tail_e, .. }, init_stmts)) = body.split_last() {
+                    sub.lower_stmts(init_stmts);
+                    if !sub.terminated {
+                        let tail_r = sub.lower_expr(tail_e);
+                        sub.terminate(Terminator::Return { value: tail_r });
+                    }
+                } else {
+                    sub.lower_stmts(body);
+                }
+
+                let finished = sub.finish();
+                self.extra_funcs.push(finished);
+
+                let dst = self.alloc_reg();
+                self.emit(MirInst::MakeClosure {
+                    dst,
+                    func_name: helper_name,
+                    param_count: params.len(),
+                    captures: cap_pairs.into_iter().map(|(_, r)| r).collect(),
+                    has_captures: true,
+                });
+                dst
+            }
         }
     }
 
@@ -1662,6 +1748,13 @@ impl<'a> FuncBuilder<'a> {
             self.emit(MirInst::CallFlow {
                 dst,
                 flow_name: callee.to_string(),
+                args: pos_args,
+            });
+        } else if let Some(&callee_reg) = self.vars.get(callee) {
+            let pos_args = lowered_args.into_iter().map(|(_, r)| r).collect();
+            self.emit(MirInst::CallClosure {
+                dst,
+                callee: callee_reg,
                 args: pos_args,
             });
         } else {

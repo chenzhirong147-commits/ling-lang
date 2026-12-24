@@ -1,0 +1,100 @@
+# ============================================================
+# 灵语自举标准库 · 系统库（100% 纯 .ling + FFI 直调 Windows 系统 DLL）
+# 用法：引入 “标准/系统库” 作为 系统
+# ============================================================
+
+# 直调 kernel32.dll 获取系统已运行毫秒数
+函数 取开机毫秒（）-》 整数 ｛
+    返回 调动态库（“kernel32.dll”，“GetTickCount64”，“整数”）
+｝
+
+# 直调 kernel32.dll 获取当前进程 PID
+函数 取进程编号（）-》 整数 ｛
+    返回 调动态库（“kernel32.dll”，“GetCurrentProcessId”，“整数”）
+｝
+
+# 直调 kernel32.dll 获取计算机名（UTF-16 宽字符缓冲）
+函数 取计算机名（）-》 文本 ｛
+    名缓冲 ＝ 分配内存（512）
+    长缓冲 ＝ 分配内存（8）
+    写内存整数（长缓冲，0，250，4）
+    调动态库（“kernel32.dll”，“GetComputerNameW”，“布尔”，【名缓冲，长缓冲】，【“指针”，“指针”】）
+    名称 ＝ 读内存文本（名缓冲，真，512）
+    释放内存（名缓冲）
+    释放内存（长缓冲）
+    返回 名称
+｝
+
+# 直调 user32.dll 获取主屏宽度与高度
+函数 取屏幕宽度（）-》 整数 ｛
+    返回 调动态库（“user32.dll”，“GetSystemMetrics”，“整数”，【0】）
+｝
+
+函数 取屏幕高度（）-》 整数 ｛
+    返回 调动态库（“user32.dll”，“GetSystemMetrics”，“整数”，【1】）
+｝
+
+# 直调 kernel32.dll!Sleep 休眠指定毫秒
+函数 系统休眠（毫秒：整数）｛
+    调动态库（“kernel32.dll”，“Sleep”，“无”，【毫秒】）
+｝
+
+# 直调 kernel32.dll!Beep 发出提示音
+函数 系统蜂鸣（频率：整数 ＝ 800，时长毫秒：整数 ＝ 120）-》 布尔 ｛
+    返回 调动态库（“kernel32.dll”，“Beep”，“布尔”，【频率，时长毫秒】）
+｝
+
+# 直调 shell32.dll!ShellExecuteW 用默认程序打开网页/文档/文件夹
+函数 打开默认程序（目标：文本）-》 布尔 ｛
+    返回值 ＝ 调动态库（
+        “shell32.dll”，
+        “ShellExecuteW”，
+        “整数”，
+        【0，“open”，目标，0，0，1】，
+        【“指针”，“宽文本”，“宽文本”，“指针”，“指针”，“整数”】
+    ）
+    返回 返回值 》 32
+｝
+
+# 纯 .ling + FFI 实现写入 Windows 系统剪贴板（UTF-16 CF_UNICODETEXT = 13）
+函数 写系统剪贴板（内容：文本）-》 布尔 ｛
+    开 ＝ 调动态库（“user32.dll”，“OpenClipboard”，“整数”，【0】）
+    若 开 ＝＝ 0 ｛
+        返回 假
+    ｝
+    调动态库（“user32.dll”，“EmptyClipboard”，“整数”）
+    字节数 ＝ （长度（内容）＋ 2）× 4
+    # GMEM_MOVEABLE = 2
+    句柄 ＝ 调动态库（“kernel32.dll”，“GlobalAlloc”，“整数”，【2，字节数】）
+    若 句柄 ＝＝ 0 ｛
+        调动态库（“user32.dll”，“CloseClipboard”，“整数”）
+        返回 假
+    ｝
+    指针 ＝ 调动态库（“kernel32.dll”，“GlobalLock”，“整数”，【句柄】）
+    若 指针 ！＝ 0 ｛
+        写内存文本（指针，0，内容，真）
+        调动态库（“kernel32.dll”，“GlobalUnlock”，“整数”，【句柄】）
+        调动态库（“user32.dll”，“SetClipboardData”，“整数”，【13，句柄】）
+    ｝
+    调动态库（“user32.dll”，“CloseClipboard”，“整数”）
+    返回 真
+｝
+
+# 纯 .ling + FFI 实现读取 Windows 系统剪贴板
+函数 读系统剪贴板（）-》 文本 ｛
+    开 ＝ 调动态库（“user32.dll”，“OpenClipboard”，“整数”，【0】）
+    若 开 ＝＝ 0 ｛
+        返回 “”
+    ｝
+    句柄 ＝ 调动态库（“user32.dll”，“GetClipboardData”，“整数”，【13】）
+    结果 ＝ “”
+    若 句柄 ！＝ 0 ｛
+        指针 ＝ 调动态库（“kernel32.dll”，“GlobalLock”，“整数”，【句柄】）
+        若 指针 ！＝ 0 ｛
+            结果 ＝ 读内存文本（指针，真，65536）
+            调动态库（“kernel32.dll”，“GlobalUnlock”，“整数”，【句柄】）
+        ｝
+    ｝
+    调动态库（“user32.dll”，“CloseClipboard”，“整数”）
+    返回 结果
+｝

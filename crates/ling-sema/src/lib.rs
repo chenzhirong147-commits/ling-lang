@@ -956,7 +956,10 @@ fn infer_expr(
         ExprKind::Ident(name) => {
             if let Some(ty) = env.get(name) {
                 ty.clone()
-            } else if info.models.contains(name) || info.policies.contains(name) || is_builtin(name)
+            } else if info.models.contains(name)
+                || info.policies.contains(name)
+                || info.flows.contains_key(name)
+                || is_builtin(name)
             {
                 InferredTy::Unknown
             } else {
@@ -1307,6 +1310,23 @@ fn infer_expr(
             }
             InferredTy::List(Box::new(item_ret))
         }
+        ExprKind::Lambda { params, body } => {
+            let mut body_env = env.clone();
+            let mut body_consts = HashSet::new();
+            for p in params {
+                body_env.insert(p.clone(), InferredTy::Unknown);
+            }
+            check_stmts(
+                body,
+                &mut body_env,
+                &mut body_consts,
+                &InferredTy::Unknown,
+                0,
+                info,
+                diags,
+            );
+            InferredTy::Unknown
+        }
     }
 }
 
@@ -1351,25 +1371,51 @@ fn infer_call(
         return InferredTy::from_ast(&flow.ret_ty, info);
     }
 
+    // 支持直接调用保存在局部变量中的闭包/匿名函数（例如：放大器（5））
+    if env.contains_key(callee) {
+        return InferredTy::Unknown;
+    }
+
     if is_builtin(callee) {
         return match callee {
-            "长度" | "转整数" | "取整" | "入库" => InferredTy::Int,
+            "长度" | "转整数" | "取整" | "入库" | "执行语句"
+            | "加载动态库" | "取函数地址" | "分配内存" | "读内存整数"
+            | "写内存文本" | "建回调" => InferredTy::Int,
             "转小数" | "相似度" => InferredTy::Float,
             "包含" | "正则匹配" | "开头是" | "结尾是" | "删除" | "文件存在" | "写文件"
-            | "清空会话" | "清知识库" => InferredTy::Bool,
+            | "清空会话" | "清知识库"
+            | "建窗口" | "加标签" | "加输入框" | "加多行框" | "加下拉框" | "加列表框"
+            | "加按钮" | "设文本" | "追加文本" | "设样式" | "设列表" | "绑按键" | "写剪贴板"
+            | "弹提示" | "运行窗口" | "关窗口" | "异步执行" | "设状态" | "清状态"
+            | "关数据库" | "任一" | "全部"
+            | "卸载动态库" | "释放内存" | "写内存整数" => InferredTy::Bool,
             "转文本" | "打印" | "拼接" | "替换" | "去空白" | "读文件" | "序列化" | "当前时间"
             | "网络获取" | "网络提交" | "截取" | "转大写" | "转小写" | "唯一标识" | "建知识库"
-            | "调用工具" => {
+            | "调用工具" | "取文本" | "选文件" | "选保存文件" | "输入" | "开数据库"
+            | "读内存文本" => {
                 InferredTy::Text
             }
+            "取状态" => arg_types
+                .get(1)
+                .map(|(_, ty, _)| ty.clone())
+                .unwrap_or(InferredTy::Unknown),
             "分割" | "正则提取" | "所有键" | "列目录" | "分块" => {
                 InferredTy::List(Box::new(InferredTy::Text))
             }
             "嵌入" => InferredTy::List(Box::new(InferredTy::Float)),
-            "检索" | "工具列表" => InferredTy::List(Box::new(InferredTy::Map(
+            "检索" | "工具列表" | "查询语句" => InferredTy::List(Box::new(InferredTy::Map(
                 Box::new(InferredTy::Text),
                 Box::new(InferredTy::Text),
             ))),
+            "过滤" => arg_types
+                .first()
+                .map(|(_, ty, _)| ty.clone())
+                .unwrap_or(InferredTy::List(Box::new(InferredTy::Unknown))),
+            "变换" => InferredTy::List(Box::new(InferredTy::Unknown)),
+            "归约" => arg_types
+                .get(1)
+                .map(|(_, ty, _)| ty.clone())
+                .unwrap_or(InferredTy::Unknown),
             "网络请求" => InferredTy::Map(Box::new(InferredTy::Text), Box::new(InferredTy::Text)),
             "追加" | "排序" | "去重" | "切片" | "所有值" => {
                 InferredTy::List(Box::new(InferredTy::Unknown))
@@ -1505,6 +1551,53 @@ fn is_builtin(name: &str) -> bool {
             | "清知识库"
             | "工具列表"
             | "调用工具"
+            // v0.6 原生桌面 GUI、应用状态、SQL 数据库、终端输入与高阶函数（共 33 个）
+            | "建窗口"
+            | "加标签"
+            | "加输入框"
+            | "加多行框"
+            | "加下拉框"
+            | "加列表框"
+            | "加按钮"
+            | "设文本"
+            | "追加文本"
+            | "取文本"
+            | "设样式"
+            | "设列表"
+            | "绑按键"
+            | "写剪贴板"
+            | "弹提示"
+            | "选文件"
+            | "选保存文件"
+            | "运行窗口"
+            | "关窗口"
+            | "异步执行"
+            | "设状态"
+            | "取状态"
+            | "清状态"
+            | "输入"
+            | "开数据库"
+            | "执行语句"
+            | "查询语句"
+            | "关数据库"
+            | "过滤"
+            | "变换"
+            | "归约"
+            | "任一"
+            | "全部"
+            // v0.6 原生 FFI 动态库调用与安全内存操作（共 10 个）
+            | "加载动态库"
+            | "卸载动态库"
+            | "取函数地址"
+            | "调动态库"
+            | "调函数指针"
+            | "分配内存"
+            | "释放内存"
+            | "读内存文本"
+            | "读内存整数"
+            | "写内存整数"
+            | "写内存文本"
+            | "建回调"
     )
 }
 

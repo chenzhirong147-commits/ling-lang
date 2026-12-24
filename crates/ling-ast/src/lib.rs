@@ -315,6 +315,11 @@ pub enum ExprKind {
         concurrency: Option<Box<Expr>>,
         body: Vec<Stmt>,
     },
+    /// 一等公民匿名函数 / 闭包：`函数（甲，乙）-》 表达式` 或 `函数（甲）｛ ... ｝`
+    Lambda {
+        params: Vec<String>,
+        body: Vec<Stmt>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

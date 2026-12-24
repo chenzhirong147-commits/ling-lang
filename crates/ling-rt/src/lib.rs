@@ -1,3 +1,6 @@
+mod db;
+mod ffi;
+mod gui;
 mod mcp;
 mod rag;
 
@@ -10,7 +13,93 @@ use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
+
+static REGISTERED_FNS: OnceLock<Mutex<HashMap<String, (usize, usize)>>> = OnceLock::new();
+
+thread_local! {
+    static APP_STATE_KV: RefCell<HashMap<String, LingVal>> = RefCell::new(HashMap::new());
+}
+
+fn registered_fn_table() -> &'static Mutex<HashMap<String, (usize, usize)>> {
+    REGISTERED_FNS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 注册原生灵语函数指针，供 GUI 按钮/键盘事件或动态回调按中文函数名直接调用
+pub fn register_native_fn(name: &str, fn_ptr: *const u8, param_count: usize) {
+    if fn_ptr.is_null() {
+        return;
+    }
+    if let Ok(mut guard) = registered_fn_table().lock() {
+        guard.insert(name.to_string(), (fn_ptr as usize, param_count));
+    }
+}
+
+/// 清空已注册的原生函数表（供多次 JIT 复用进程时重置）
+pub fn clear_registered_fns() {
+    if let Ok(mut guard) = registered_fn_table().lock() {
+        guard.clear();
+    }
+}
+
+/// 按函数名回调已编译的灵语原生函数（同时支持 JIT 与 AOT 独立 .exe）
+pub fn call_registered_fn(name: &str, args: &[LingVal]) -> Result<LingVal, String> {
+    let entry = registered_fn_table()
+        .lock()
+        .ok()
+        .and_then(|g| g.get(name).copied())
+        .ok_or_else(|| format!("未找到已注册的灵语回调函数 '{}'", name))?;
+    let (addr, param_count) = entry;
+    let handles: Vec<i64> = args.iter().cloned().map(alloc_value).collect();
+    let g = |i: usize| handles.get(i).copied().unwrap_or(0);
+    let ret_h = unsafe {
+        match param_count {
+            0 => {
+                let f: extern "C" fn() -> i64 = std::mem::transmute(addr);
+                f()
+            }
+            1 => {
+                let f: extern "C" fn(i64) -> i64 = std::mem::transmute(addr);
+                f(g(0))
+            }
+            2 => {
+                let f: extern "C" fn(i64, i64) -> i64 = std::mem::transmute(addr);
+                f(g(0), g(1))
+            }
+            3 => {
+                let f: extern "C" fn(i64, i64, i64) -> i64 = std::mem::transmute(addr);
+                f(g(0), g(1), g(2))
+            }
+            4 => {
+                let f: extern "C" fn(i64, i64, i64, i64) -> i64 = std::mem::transmute(addr);
+                f(g(0), g(1), g(2), g(3))
+            }
+            5 => {
+                let f: extern "C" fn(i64, i64, i64, i64, i64) -> i64 = std::mem::transmute(addr);
+                f(g(0), g(1), g(2), g(3), g(4))
+            }
+            6 => {
+                let f: extern "C" fn(i64, i64, i64, i64, i64, i64) -> i64 =
+                    std::mem::transmute(addr);
+                f(g(0), g(1), g(2), g(3), g(4), g(5))
+            }
+            n => return Err(format!("回调函数 '{}' 参数过多（{} > 6）", name, n)),
+        }
+    };
+    Ok(read_value(ret_h))
+}
+
+#[no_mangle]
+pub extern "C" fn ling_rt_register_fn(
+    name_ptr: *const u8,
+    name_len: usize,
+    fn_ptr: *const u8,
+    param_count: i64,
+) {
+    let name = unsafe { str_from_raw(name_ptr, name_len) };
+    register_native_fn(name, fn_ptr, param_count.max(0) as usize);
+}
 
 /// 运行时统一动态值（由 Arena 托管，原生机器码通过 i64 句柄操作）
 #[derive(Debug, Clone, PartialEq)]
@@ -25,6 +114,12 @@ pub enum LingVal {
     Struct {
         name: String,
         fields: HashMap<String, LingVal>,
+    },
+    Closure {
+        fn_ptr: usize,
+        param_count: usize,
+        has_captures: bool,
+        captures: Vec<LingVal>,
     },
 }
 
@@ -56,6 +151,7 @@ impl LingVal {
                 pairs.sort();
                 format!("{} {{ {} }}", name, pairs.join(", "))
             }
+            LingVal::Closure { .. } => "<函数>".into(),
         }
     }
 
@@ -69,6 +165,7 @@ impl LingVal {
             LingVal::List(l) => !l.is_empty(),
             LingVal::Map(m) => !m.is_empty(),
             LingVal::Struct { .. } => true,
+            LingVal::Closure { .. } => true,
         }
     }
 
@@ -304,6 +401,143 @@ pub fn export_sessions() -> HashMap<String, Vec<Value>> {
     })
 }
 
+/// 供后台异步任务克隆当前线程运行时的模块与配置快照
+pub fn clone_runtime_snapshot() -> Option<(MirModule, RuntimeConfig, HashMap<String, Vec<Value>>)> {
+    RT_CTX.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .map(|ctx| (ctx.module.clone(), ctx.config.clone(), ctx.sessions.clone()))
+    })
+}
+
+/// 在后台异步线程中初始化运行时上下文
+pub fn init_runtime_from_snapshot(
+    snapshot: (MirModule, RuntimeConfig, HashMap<String, Vec<Value>>),
+) {
+    let (module, config, sessions) = snapshot;
+    init_runtime(module, config);
+    import_sessions(sessions);
+}
+
+pub fn export_app_state() -> HashMap<String, LingVal> {
+    APP_STATE_KV.with(|cell| cell.borrow().clone())
+}
+
+pub fn import_app_state(map: HashMap<String, LingVal>) {
+    APP_STATE_KV.with(|cell| *cell.borrow_mut() = map);
+}
+
+/// 构造一等公民闭包对象（由 Cranelift 生成的 `MakeClosure` 调用）
+#[no_mangle]
+pub extern "C" fn ling_rt_make_closure(
+    fn_ptr: *const u8,
+    param_count: i64,
+    caps_list_h: i64,
+    has_captures: i64,
+) -> i64 {
+    let captures = match read_value(caps_list_h) {
+        LingVal::List(items) => items,
+        _ => Vec::new(),
+    };
+    alloc_value(LingVal::Closure {
+        fn_ptr: fn_ptr as usize,
+        param_count: param_count.max(0) as usize,
+        has_captures: has_captures != 0,
+        captures,
+    })
+}
+
+/// 调用一等公民闭包或命名函数值（同时被 `CallClosure` 和 `过滤`/`变换`/`归约`/`任一`/`全部` 复用）
+pub fn invoke_closure_val(callee: &LingVal, args: &[LingVal]) -> Result<LingVal, String> {
+    match callee {
+        LingVal::Closure {
+            fn_ptr,
+            param_count,
+            has_captures,
+            captures,
+        } => {
+            if *fn_ptr == 0 {
+                return Err("尝试调用空函数指针".into());
+            }
+            let mut call_handles: Vec<i64> = Vec::with_capacity(*param_count + 1);
+            for i in 0..*param_count {
+                let h = args
+                    .get(i)
+                    .cloned()
+                    .map(alloc_value)
+                    .unwrap_or(0);
+                call_handles.push(h);
+            }
+            if *has_captures {
+                call_handles.push(alloc_value(LingVal::List(captures.clone())));
+            }
+            let g = |i: usize| call_handles.get(i).copied().unwrap_or(0);
+            let ret_h = unsafe {
+                match call_handles.len() {
+                    0 => {
+                        let f: extern "C" fn() -> i64 = std::mem::transmute(*fn_ptr);
+                        f()
+                    }
+                    1 => {
+                        let f: extern "C" fn(i64) -> i64 = std::mem::transmute(*fn_ptr);
+                        f(g(0))
+                    }
+                    2 => {
+                        let f: extern "C" fn(i64, i64) -> i64 = std::mem::transmute(*fn_ptr);
+                        f(g(0), g(1))
+                    }
+                    3 => {
+                        let f: extern "C" fn(i64, i64, i64) -> i64 = std::mem::transmute(*fn_ptr);
+                        f(g(0), g(1), g(2))
+                    }
+                    4 => {
+                        let f: extern "C" fn(i64, i64, i64, i64) -> i64 =
+                            std::mem::transmute(*fn_ptr);
+                        f(g(0), g(1), g(2), g(3))
+                    }
+                    5 => {
+                        let f: extern "C" fn(i64, i64, i64, i64, i64) -> i64 =
+                            std::mem::transmute(*fn_ptr);
+                        f(g(0), g(1), g(2), g(3), g(4))
+                    }
+                    6 => {
+                        let f: extern "C" fn(i64, i64, i64, i64, i64, i64) -> i64 =
+                            std::mem::transmute(*fn_ptr);
+                        f(g(0), g(1), g(2), g(3), g(4), g(5))
+                    }
+                    7 => {
+                        let f: extern "C" fn(i64, i64, i64, i64, i64, i64, i64) -> i64 =
+                            std::mem::transmute(*fn_ptr);
+                        f(g(0), g(1), g(2), g(3), g(4), g(5), g(6))
+                    }
+                    n => return Err(format!("闭包参数过多（总参数数 {} > 7）", n)),
+                }
+            };
+            Ok(read_value(ret_h))
+        }
+        LingVal::Str(fn_name) => call_registered_fn(fn_name, args),
+        other => Err(format!("目标 '{}' 不是可调用的函数或闭包", other.to_display_string())),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ling_rt_call_closure(callee_h: i64) -> i64 {
+    let callee = read_value(callee_h);
+    let args: Vec<LingVal> = RT_CTX.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let ctx = guard.as_mut().expect("runtime not initialized");
+        let staged = std::mem::take(&mut ctx.staged_args);
+        staged.into_iter().map(|(_, h)| ctx.get(h)).collect()
+    });
+    match invoke_closure_val(&callee, &args) {
+        Ok(val) => alloc_value(val),
+        Err(e) => {
+            record_runtime_error(e);
+            0
+        }
+    }
+}
+
 fn record_runtime_error(msg: String) {
     RT_CTX.with(|cell| {
         if let Some(ctx) = cell.borrow_mut().as_mut() {
@@ -390,6 +624,10 @@ pub extern "C" fn ling_rt_index_get(target_h: i64, idx_h: i64) -> i64 {
         LingVal::Map(map) => {
             let key = idx_val.to_display_string();
             map.get(&key).cloned().unwrap_or(LingVal::Null)
+        }
+        LingVal::Struct { fields, .. } => {
+            let key = idx_val.to_display_string();
+            fields.get(&key).cloned().unwrap_or(LingVal::Null)
         }
         LingVal::List(items) => match idx_val {
             LingVal::Int(i) => {
@@ -1435,7 +1673,533 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
                 }
             }
         }
+        // ==================== 原生桌面 GUI 与应用状态（v0.6） ====================
+        "建窗口" => {
+            let title = args
+                .first()
+                .map(|v| v.to_display_string())
+                .unwrap_or_else(|| "灵语窗口".to_string());
+            let w = as_int(args.get(1), 400);
+            let h = as_int(args.get(2), 300);
+            alloc_value(LingVal::Bool(gui::create_window(title, w, h)))
+        }
+        "加标签" => {
+            let id = args.first().map(|v| v.to_display_string()).unwrap_or_default();
+            let text = args.get(1).map(|v| v.to_display_string()).unwrap_or_default();
+            let x = as_int(args.get(2), 0);
+            let y = as_int(args.get(3), 0);
+            let w = as_int(args.get(4), 120);
+            let h = as_int(args.get(5), 32);
+            let style = args.get(6).map(|v| v.to_display_string()).unwrap_or_default();
+            alloc_value(LingVal::Bool(gui::add_label(id, text, x, y, w, h, style)))
+        }
+        "加输入框" => {
+            let id = args.first().map(|v| v.to_display_string()).unwrap_or_default();
+            let text = args.get(1).map(|v| v.to_display_string()).unwrap_or_default();
+            let x = as_int(args.get(2), 0);
+            let y = as_int(args.get(3), 0);
+            let w = as_int(args.get(4), 200);
+            let h = as_int(args.get(5), 32);
+            alloc_value(LingVal::Bool(gui::add_input(id, text, x, y, w, h)))
+        }
+        "加按钮" => {
+            let id = args.first().map(|v| v.to_display_string()).unwrap_or_default();
+            let label = args.get(1).map(|v| v.to_display_string()).unwrap_or_default();
+            let x = as_int(args.get(2), 0);
+            let y = as_int(args.get(3), 0);
+            let w = as_int(args.get(4), 80);
+            let h = as_int(args.get(5), 40);
+            let cb = args.get(6).map(|v| v.to_display_string()).unwrap_or_default();
+            let style = args.get(7).map(|v| v.to_display_string()).unwrap_or_default();
+            alloc_value(LingVal::Bool(gui::add_button(id, label, x, y, w, h, cb, style)))
+        }
+        "设文本" => {
+            let id = args.first().map(|v| v.to_display_string()).unwrap_or_default();
+            let text = args.get(1).map(|v| v.to_display_string()).unwrap_or_default();
+            alloc_value(LingVal::Bool(gui::set_text(&id, text)))
+        }
+        "取文本" => {
+            let id = args.first().map(|v| v.to_display_string()).unwrap_or_default();
+            alloc_value(LingVal::Str(gui::get_text(&id)))
+        }
+        "设样式" => {
+            let id = args.first().map(|v| v.to_display_string()).unwrap_or_default();
+            let style = args.get(1).map(|v| v.to_display_string()).unwrap_or_default();
+            alloc_value(LingVal::Bool(gui::set_style(&id, style)))
+        }
+        "绑按键" => {
+            let cb = args.first().map(|v| v.to_display_string()).unwrap_or_default();
+            alloc_value(LingVal::Bool(gui::bind_key_callback(cb)))
+        }
+        "写剪贴板" => {
+            let text = args.first().map(|v| v.to_display_string()).unwrap_or_default();
+            alloc_value(LingVal::Bool(gui::copy_clipboard(&text)))
+        }
+        "弹提示" => {
+            let title = args
+                .first()
+                .map(|v| v.to_display_string())
+                .unwrap_or_else(|| "提示".to_string());
+            let msg = args.get(1).map(|v| v.to_display_string()).unwrap_or_default();
+            alloc_value(LingVal::Bool(gui::show_alert(&title, &msg)))
+        }
+        "运行窗口" => alloc_value(LingVal::Bool(gui::run_window())),
+        "设状态" => {
+            let key = args.first().map(|v| v.to_display_string()).unwrap_or_default();
+            let val = args.get(1).cloned().unwrap_or(LingVal::Null);
+            APP_STATE_KV.with(|cell| {
+                cell.borrow_mut().insert(key, val);
+            });
+            alloc_value(LingVal::Bool(true))
+        }
+        "取状态" => {
+            let key = args.first().map(|v| v.to_display_string()).unwrap_or_default();
+            let default_v = args.get(1).cloned().unwrap_or(LingVal::Null);
+            let out = APP_STATE_KV.with(|cell| {
+                cell.borrow().get(&key).cloned().unwrap_or(default_v)
+            });
+            alloc_value(out)
+        }
+        "清状态" => {
+            APP_STATE_KV.with(|cell| cell.borrow_mut().clear());
+            alloc_value(LingVal::Bool(true))
+        }
+        // ==================== 增强桌面 GUI 控件与异步执行（v0.6） ====================
+        "加多行框" => {
+            let id = args.first().map(|v| v.to_display_string()).unwrap_or_default();
+            let text = args.get(1).map(|v| v.to_display_string()).unwrap_or_default();
+            let x = as_int(args.get(2), 0);
+            let y = as_int(args.get(3), 0);
+            let w = as_int(args.get(4), 300);
+            let h = as_int(args.get(5), 140);
+            let readonly = args.get(6).is_some_and(|v| v.is_truthy());
+            alloc_value(LingVal::Bool(gui::add_textarea(
+                id, text, x, y, w, h, readonly,
+            )))
+        }
+        "加下拉框" => {
+            let id = args.first().map(|v| v.to_display_string()).unwrap_or_default();
+            let items = match args.get(1) {
+                Some(LingVal::List(l)) => l.iter().map(|v| v.to_display_string()).collect(),
+                _ => Vec::new(),
+            };
+            let x = as_int(args.get(2), 0);
+            let y = as_int(args.get(3), 0);
+            let w = as_int(args.get(4), 160);
+            let h = as_int(args.get(5), 32);
+            let sel = as_int(args.get(6), 0).max(0) as usize;
+            alloc_value(LingVal::Bool(gui::add_combo(id, items, x, y, w, h, sel)))
+        }
+        "加列表框" => {
+            let id = args.first().map(|v| v.to_display_string()).unwrap_or_default();
+            let items = match args.get(1) {
+                Some(LingVal::List(l)) => l.iter().map(|v| v.to_display_string()).collect(),
+                _ => Vec::new(),
+            };
+            let x = as_int(args.get(2), 0);
+            let y = as_int(args.get(3), 0);
+            let w = as_int(args.get(4), 200);
+            let h = as_int(args.get(5), 160);
+            let cb = args.get(6).map(|v| v.to_display_string()).unwrap_or_default();
+            alloc_value(LingVal::Bool(gui::add_listbox(id, items, x, y, w, h, cb)))
+        }
+        "追加文本" => {
+            let id = args.first().map(|v| v.to_display_string()).unwrap_or_default();
+            let chunk = args.get(1).map(|v| v.to_display_string()).unwrap_or_default();
+            alloc_value(LingVal::Bool(gui::append_text(&id, chunk)))
+        }
+        "设列表" => {
+            let id = args.first().map(|v| v.to_display_string()).unwrap_or_default();
+            let items = match args.get(1) {
+                Some(LingVal::List(l)) => l.iter().map(|v| v.to_display_string()).collect(),
+                _ => Vec::new(),
+            };
+            alloc_value(LingVal::Bool(gui::set_list(&id, items)))
+        }
+        "选文件" => {
+            let title = args.first().map(|v| v.to_display_string()).unwrap_or_default();
+            let filter = args.get(1).map(|v| v.to_display_string()).unwrap_or_default();
+            alloc_value(LingVal::Str(gui::open_file_dialog(&title, &filter)))
+        }
+        "选保存文件" => {
+            let title = args.first().map(|v| v.to_display_string()).unwrap_or_default();
+            let def_name = args.get(1).map(|v| v.to_display_string()).unwrap_or_default();
+            alloc_value(LingVal::Str(gui::save_file_dialog(&title, &def_name)))
+        }
+        "关窗口" => alloc_value(LingVal::Bool(gui::close_window())),
+        "异步执行" => {
+            let target = args.first().cloned().unwrap_or(LingVal::Null);
+            let arg = args.get(1).cloned();
+            alloc_value(LingVal::Bool(gui::spawn_async_task(target, arg)))
+        }
+        // ==================== 终端交互输入 ====================
+        "输入" => {
+            if let Some(prompt) = args.first() {
+                let p = prompt.to_display_string();
+                if !p.is_empty() {
+                    print!("{}", p);
+                    let _ = io::stdout().flush();
+                }
+            }
+            let mut line = String::new();
+            let _ = io::stdin().read_line(&mut line);
+            while line.ends_with('\n') || line.ends_with('\r') {
+                line.pop();
+            }
+            if let Some(stripped) = line.strip_prefix('\u{feff}') {
+                line = stripped.to_string();
+            }
+            alloc_value(LingVal::Str(line))
+        }
+        // ==================== 零依赖内置 SQL 关系型数据库 ====================
+        "开数据库" => {
+            let path = args
+                .first()
+                .map(|v| v.to_display_string())
+                .unwrap_or_else(|| ":memory:".to_string());
+            match db::db_open(&path) {
+                Ok(h) => alloc_value(LingVal::Str(h)),
+                Err(e) => {
+                    record_runtime_error(e);
+                    alloc_value(LingVal::Str(String::new()))
+                }
+            }
+        }
+        "执行语句" => {
+            let handle = args.first().map(|v| v.to_display_string()).unwrap_or_default();
+            let sql = args.get(1).map(|v| v.to_display_string()).unwrap_or_default();
+            let params: Vec<Value> = match args.get(2) {
+                Some(LingVal::List(l)) => l.iter().map(ling_val_to_json).collect(),
+                _ => Vec::new(),
+            };
+            match db::db_exec(&handle, &sql, &params) {
+                Ok(affected) => alloc_value(LingVal::Int(affected)),
+                Err(e) => {
+                    record_runtime_error(e);
+                    alloc_value(LingVal::Int(-1))
+                }
+            }
+        }
+        "查询语句" => {
+            let handle = args.first().map(|v| v.to_display_string()).unwrap_or_default();
+            let sql = args.get(1).map(|v| v.to_display_string()).unwrap_or_default();
+            let params: Vec<Value> = match args.get(2) {
+                Some(LingVal::List(l)) => l.iter().map(ling_val_to_json).collect(),
+                _ => Vec::new(),
+            };
+            match db::db_query(&handle, &sql, &params) {
+                Ok(rows) => {
+                    let list: Vec<LingVal> = rows
+                        .into_iter()
+                        .map(|r| {
+                            let m: HashMap<String, LingVal> = r
+                                .into_iter()
+                                .map(|(k, v)| (k, LingVal::Str(v)))
+                                .collect();
+                            LingVal::Map(m)
+                        })
+                        .collect();
+                    alloc_value(LingVal::List(list))
+                }
+                Err(e) => {
+                    record_runtime_error(e);
+                    alloc_value(LingVal::List(Vec::new()))
+                }
+            }
+        }
+        "关数据库" => {
+            let handle = args.first().map(|v| v.to_display_string()).unwrap_or_default();
+            alloc_value(LingVal::Bool(db::db_close(&handle)))
+        }
+        // ==================== 高阶集合函数（搭配闭包/匿名函数） ====================
+        "过滤" => {
+            let items = match args.first() {
+                Some(LingVal::List(l)) => l.clone(),
+                _ => Vec::new(),
+            };
+            let func = args.get(1).cloned().unwrap_or(LingVal::Null);
+            let mut out = Vec::new();
+            for item in items {
+                match invoke_closure_val(&func, &[item.clone()]) {
+                    Ok(v) if v.is_truthy() => out.push(item),
+                    Ok(_) => {}
+                    Err(e) => {
+                        record_runtime_error(e);
+                        break;
+                    }
+                }
+            }
+            alloc_value(LingVal::List(out))
+        }
+        "变换" => {
+            let items = match args.first() {
+                Some(LingVal::List(l)) => l.clone(),
+                _ => Vec::new(),
+            };
+            let func = args.get(1).cloned().unwrap_or(LingVal::Null);
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                match invoke_closure_val(&func, &[item]) {
+                    Ok(v) => out.push(v),
+                    Err(e) => {
+                        record_runtime_error(e);
+                        break;
+                    }
+                }
+            }
+            alloc_value(LingVal::List(out))
+        }
+        "归约" => {
+            let items = match args.first() {
+                Some(LingVal::List(l)) => l.clone(),
+                _ => Vec::new(),
+            };
+            let mut acc = args.get(1).cloned().unwrap_or(LingVal::Null);
+            let func = args.get(2).cloned().unwrap_or(LingVal::Null);
+            for item in items {
+                match invoke_closure_val(&func, &[acc.clone(), item]) {
+                    Ok(v) => acc = v,
+                    Err(e) => {
+                        record_runtime_error(e);
+                        break;
+                    }
+                }
+            }
+            alloc_value(acc)
+        }
+        "任一" => {
+            let items = match args.first() {
+                Some(LingVal::List(l)) => l.clone(),
+                _ => Vec::new(),
+            };
+            let func = args.get(1).cloned().unwrap_or(LingVal::Null);
+            let mut matched = false;
+            for item in items {
+                match invoke_closure_val(&func, &[item]) {
+                    Ok(v) if v.is_truthy() => {
+                        matched = true;
+                        break;
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        record_runtime_error(e);
+                        break;
+                    }
+                }
+            }
+            alloc_value(LingVal::Bool(matched))
+        }
+        "全部" => {
+            let items = match args.first() {
+                Some(LingVal::List(l)) => l.clone(),
+                _ => Vec::new(),
+            };
+            let func = args.get(1).cloned().unwrap_or(LingVal::Null);
+            let mut all_ok = true;
+            for item in items {
+                match invoke_closure_val(&func, &[item]) {
+                    Ok(v) if !v.is_truthy() => {
+                        all_ok = false;
+                        break;
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        record_runtime_error(e);
+                        all_ok = false;
+                        break;
+                    }
+                }
+            }
+            alloc_value(LingVal::Bool(all_ok))
+        }
+        // ==================== 原生 FFI 动态库调用与安全内存操作 ====================
+        "加载动态库" => {
+            let path = args.first().map(|v| v.to_display_string()).unwrap_or_default();
+            match ffi::ffi_load_lib(&path) {
+                Ok(h) => alloc_value(LingVal::Int(h)),
+                Err(e) => {
+                    record_runtime_error(e);
+                    alloc_value(LingVal::Int(0))
+                }
+            }
+        }
+        "卸载动态库" => {
+            let h = match args.first() {
+                Some(LingVal::Int(i)) => *i,
+                _ => 0,
+            };
+            alloc_value(LingVal::Bool(ffi::ffi_free_lib(h)))
+        }
+        "取函数地址" => {
+            let h = match args.first() {
+                Some(LingVal::Int(i)) => *i,
+                Some(LingVal::Str(lib_name)) => ffi::ffi_load_lib(lib_name).unwrap_or(0),
+                _ => 0,
+            };
+            let sym = args.get(1).map(|v| v.to_display_string()).unwrap_or_default();
+            match ffi::ffi_get_proc(h, &sym) {
+                Ok(addr) => alloc_value(LingVal::Int(addr)),
+                Err(e) => {
+                    record_runtime_error(e);
+                    alloc_value(LingVal::Int(0))
+                }
+            }
+        }
+        "调动态库" => {
+            let lib_val = args.first().cloned().unwrap_or(LingVal::Null);
+            let sym = args.get(1).map(|v| v.to_display_string()).unwrap_or_default();
+            let ret_ty = args
+                .get(2)
+                .map(|v| v.to_display_string())
+                .unwrap_or_else(|| "整数".to_string());
+            let call_args: Vec<LingVal> = match args.get(3) {
+                Some(LingVal::List(l)) => l.clone(),
+                _ => Vec::new(),
+            };
+            let arg_tys: Option<Vec<String>> = match args.get(4) {
+                Some(LingVal::List(l)) => {
+                    Some(l.iter().map(|v| v.to_display_string()).collect())
+                }
+                _ => None,
+            };
+            match ffi::ffi_call_library(&lib_val, &sym, &ret_ty, &call_args, arg_tys.as_deref()) {
+                Ok(val) => alloc_value(val),
+                Err(e) => {
+                    record_runtime_error(e);
+                    0
+                }
+            }
+        }
+        "调函数指针" => {
+            let addr = match args.first() {
+                Some(LingVal::Int(i)) => *i,
+                _ => 0,
+            };
+            let ret_ty = args
+                .get(1)
+                .map(|v| v.to_display_string())
+                .unwrap_or_else(|| "整数".to_string());
+            let call_args: Vec<LingVal> = match args.get(2) {
+                Some(LingVal::List(l)) => l.clone(),
+                _ => Vec::new(),
+            };
+            let arg_tys: Option<Vec<String>> = match args.get(3) {
+                Some(LingVal::List(l)) => {
+                    Some(l.iter().map(|v| v.to_display_string()).collect())
+                }
+                _ => None,
+            };
+            match ffi::ffi_call_ptr(addr, &ret_ty, &call_args, arg_tys.as_deref()) {
+                Ok(val) => alloc_value(val),
+                Err(e) => {
+                    record_runtime_error(e);
+                    0
+                }
+            }
+        }
+        "分配内存" => {
+            let size = as_int(args.first(), 256).max(0) as usize;
+            match ffi::mem_alloc(size) {
+                Ok(addr) => alloc_value(LingVal::Int(addr)),
+                Err(e) => {
+                    record_runtime_error(e);
+                    alloc_value(LingVal::Int(0))
+                }
+            }
+        }
+        "释放内存" => {
+            let addr = match args.first() {
+                Some(LingVal::Int(i)) => *i,
+                _ => 0,
+            };
+            alloc_value(LingVal::Bool(ffi::mem_free(addr)))
+        }
+        "读内存文本" => {
+            let addr = match args.first() {
+                Some(LingVal::Int(i)) => *i,
+                _ => 0,
+            };
+            let is_wide = args.get(1).is_some_and(|v| v.is_truthy());
+            let max_bytes = as_int(args.get(2), 4096).max(1) as usize;
+            match ffi::mem_read_text(addr, is_wide, max_bytes) {
+                Ok(s) => alloc_value(LingVal::Str(s)),
+                Err(e) => {
+                    record_runtime_error(e);
+                    alloc_value(LingVal::Str(String::new()))
+                }
+            }
+        }
+        "读内存整数" => {
+            let addr = match args.first() {
+                Some(LingVal::Int(i)) => *i,
+                _ => 0,
+            };
+            let offset = as_int(args.get(1), 0).max(0) as usize;
+            let width = as_int(args.get(2), 4).max(1) as usize;
+            match ffi::mem_read_int(addr, offset, width) {
+                Ok(v) => alloc_value(LingVal::Int(v)),
+                Err(e) => {
+                    record_runtime_error(e);
+                    alloc_value(LingVal::Int(0))
+                }
+            }
+        }
+        "写内存整数" => {
+            let addr = match args.first() {
+                Some(LingVal::Int(i)) => *i,
+                _ => 0,
+            };
+            let offset = as_int(args.get(1), 0).max(0) as usize;
+            let val = match args.get(2) {
+                Some(LingVal::Int(i)) => *i,
+                Some(LingVal::Float(f)) => *f as i64,
+                _ => 0,
+            };
+            let width = as_int(args.get(3), 4).max(1) as usize;
+            match ffi::mem_write_int(addr, offset, val, width) {
+                Ok(ok) => alloc_value(LingVal::Bool(ok)),
+                Err(e) => {
+                    record_runtime_error(e);
+                    alloc_value(LingVal::Bool(false))
+                }
+            }
+        }
+        "写内存文本" => {
+            let addr = match args.first() {
+                Some(LingVal::Int(i)) => *i,
+                _ => 0,
+            };
+            let offset = as_int(args.get(1), 0).max(0) as usize;
+            let text = args.get(2).map(|v| v.to_display_string()).unwrap_or_default();
+            let is_wide = args.get(3).is_some_and(|v| v.is_truthy());
+            match ffi::mem_write_text(addr, offset, &text, is_wide) {
+                Ok(n) => alloc_value(LingVal::Int(n)),
+                Err(e) => {
+                    record_runtime_error(e);
+                    alloc_value(LingVal::Int(0))
+                }
+            }
+        }
+        "建回调" => {
+            let callee = args.first().cloned().unwrap_or(LingVal::Null);
+            match ffi::ffi_make_callback(callee) {
+                Ok(ptr) => alloc_value(LingVal::Int(ptr)),
+                Err(e) => {
+                    record_runtime_error(e);
+                    alloc_value(LingVal::Int(0))
+                }
+            }
+        }
         _ => 0,
+    }
+}
+
+fn as_int(val: Option<&LingVal>, default: i32) -> i32 {
+    match val {
+        Some(LingVal::Int(i)) => *i as i32,
+        Some(LingVal::Float(f)) => *f as i32,
+        Some(LingVal::Str(s)) => s.trim().parse::<i32>().unwrap_or(default),
+        _ => default,
     }
 }
 
@@ -2189,6 +2953,7 @@ fn ling_val_to_json(val: &LingVal) -> Value {
             }
             Value::Object(m)
         }
+        LingVal::Closure { .. } => Value::String("<函数>".into()),
     }
 }
 

@@ -93,7 +93,7 @@ fn main() {
                 mir.tools.len(),
                 mir.functions
                     .iter()
-                    .filter(|f| !f.name.starts_with("__test_") && !f.name.starts_with("__par_body_"))
+                    .filter(|f| !f.name.starts_with("__test_") && !f.name.starts_with("__par_body_") && !f.name.starts_with("__closure_"))
                     .count(),
                 mir.tests.len()
             );
@@ -258,7 +258,7 @@ fn main() {
             let entry_name = entry.unwrap_or_else(|| {
                 mir.functions
                     .iter()
-                    .find(|f| !f.name.starts_with("__test_") && !f.name.starts_with("__par_body_"))
+                    .find(|f| !f.name.starts_with("__test_") && !f.name.starts_with("__par_body_") && !f.name.starts_with("__closure_"))
                     .map(|f| f.name.clone())
                     .unwrap_or_else(|| {
                         eprintln!("错误：文件中没有可评测的 `流程` 入口");
@@ -318,7 +318,7 @@ fn main() {
             let entry = opts.entry.unwrap_or_else(|| {
                 mir.functions
                     .iter()
-                    .find(|f| !f.name.starts_with("__test_") && !f.name.starts_with("__par_body_"))
+                    .find(|f| !f.name.starts_with("__test_") && !f.name.starts_with("__par_body_") && !f.name.starts_with("__closure_"))
                     .map(|f| f.name.clone())
                     .unwrap_or_else(|| {
                         eprintln!("错误：文件中没有可执行的 `流程` 入口");
@@ -371,7 +371,7 @@ fn main() {
             let entry = opts.entry.unwrap_or_else(|| {
                 mir.functions
                     .iter()
-                    .find(|f| !f.name.starts_with("__test_") && !f.name.starts_with("__par_body_"))
+                    .find(|f| !f.name.starts_with("__test_") && !f.name.starts_with("__par_body_") && !f.name.starts_with("__closure_"))
                     .map(|f| f.name.clone())
                     .unwrap_or_else(|| {
                         eprintln!("错误：文件中没有可编译的 `流程` 入口");
@@ -410,7 +410,21 @@ fn main() {
                 process::exit(1);
             });
 
-            link_native_executable(&obj_path, &rt_lib, &opts.output).unwrap_or_else(|e| {
+            // 自动检测是否调用了原生桌面 GUI（如 建窗口/运行窗口），或尊重用户显式 --gui / --console
+            let uses_gui = mir.functions.iter().any(|f| {
+                f.blocks.iter().any(|b| {
+                    b.insts.iter().any(|inst| {
+                        matches!(
+                            inst,
+                            ling_mir::MirInst::CallBuiltin { name, .. }
+                                if name == "建窗口" || name == "运行窗口"
+                        )
+                    })
+                })
+            });
+            let is_gui = opts.gui.unwrap_or(uses_gui);
+
+            link_native_executable(&obj_path, &rt_lib, &opts.output, is_gui).unwrap_or_else(|e| {
                 eprintln!("原生链接失败: {}", e);
                 process::exit(1);
             });
@@ -421,8 +435,9 @@ fn main() {
 
             let exe_size = fs::metadata(&opts.output).map(|m| m.len()).unwrap_or(0);
             println!(
-                "AOT 编译成功！\n  入口流程: {}\n  目标产物: {} ({:.2} MB)\n  总耗时:   {}ms",
+                "AOT 编译成功！\n  入口流程: {}\n  运行模式: {}\n  目标产物: {} ({:.2} MB)\n  总耗时:   {}ms",
                 entry,
+                if is_gui { "Windows 原生桌面窗口（无黑框）" } else { "控制台命令行" },
                 opts.output.display(),
                 exe_size as f64 / (1024.0 * 1024.0),
                 started.elapsed().as_millis()
@@ -567,6 +582,7 @@ struct BuildOpts {
     entry: Option<String>,
     emit_obj_only: bool,
     keep_obj: bool,
+    gui: Option<bool>,
 }
 
 fn parse_build_opts(file_path: &str, rest: &[String]) -> BuildOpts {
@@ -585,6 +601,7 @@ fn parse_build_opts(file_path: &str, rest: &[String]) -> BuildOpts {
         entry: None,
         emit_obj_only: false,
         keep_obj: false,
+        gui: None,
     };
     let mut i = 0;
     while i < rest.len() {
@@ -603,6 +620,8 @@ fn parse_build_opts(file_path: &str, rest: &[String]) -> BuildOpts {
             }
             "--emit-obj" => opts.emit_obj_only = true,
             "--keep-obj" => opts.keep_obj = true,
+            "--gui" => opts.gui = Some(true),
+            "--console" => opts.gui = Some(false),
             _ => {}
         }
         i += 1;
@@ -652,7 +671,12 @@ fn find_or_build_rt_staticlib() -> Result<PathBuf, String> {
     }
 }
 
-fn link_native_executable(obj_path: &Path, rt_lib: &Path, out_path: &Path) -> Result<(), String> {
+fn link_native_executable(
+    obj_path: &Path,
+    rt_lib: &Path,
+    out_path: &Path,
+    is_gui: bool,
+) -> Result<(), String> {
     if cfg!(target_os = "windows") {
         let (lld, self_lib) = detect_windows_linker_and_libs()?;
 
@@ -663,7 +687,7 @@ fn link_native_executable(obj_path: &Path, rt_lib: &Path, out_path: &Path) -> Re
             "-m",
             "i386pep",
             "--subsystem",
-            "console",
+            if is_gui { "windows" } else { "console" },
             "--gc-sections",
             "-s",
         ]);
@@ -691,6 +715,8 @@ fn link_native_executable(obj_path: &Path, rt_lib: &Path, out_path: &Path) -> Re
             "-lmingwex",
             "-lmsvcrt",
             "-lkernel32",
+            "-luser32",
+            "-lgdi32",
             "-ladvapi32",
             "-luserenv",
             "-lws2_32",

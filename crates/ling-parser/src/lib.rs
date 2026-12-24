@@ -38,6 +38,58 @@ pub fn parse_str_with_imports(
     resolve_imports(prog, virtual_file_path, &mut visited)
 }
 
+fn resolve_import_path(base_dir: &Path, raw_path: &str) -> PathBuf {
+    let try_with_ext = |p: PathBuf| -> Option<PathBuf> {
+        if p.exists() {
+            return Some(p);
+        }
+        if p.extension().is_none() {
+            let with_ext = p.with_extension("ling");
+            if with_ext.exists() {
+                return Some(with_ext);
+            }
+        }
+        None
+    };
+
+    // 1. 优先支持标准库快捷前缀：`引入 “标准/数学库”` 或 `引入 “stdlib/数学库”`
+    let std_sub = raw_path
+        .strip_prefix("标准/")
+        .or_else(|| raw_path.strip_prefix("stdlib/"));
+    if let Some(sub) = std_sub {
+        let mut roots: Vec<PathBuf> = Vec::new();
+        if let Ok(env_dir) = std::env::var("LING_STDLIB_DIR") {
+            if !env_dir.trim().is_empty() {
+                roots.push(PathBuf::from(env_dir));
+            }
+        }
+        roots.push(base_dir.join("stdlib"));
+        if let Some(parent) = base_dir.parent() {
+            roots.push(parent.join("stdlib"));
+        }
+        if let Ok(cwd) = std::env::current_dir() {
+            roots.push(cwd.join("stdlib"));
+        }
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(exe_dir) = exe.parent() {
+                roots.push(exe_dir.join("stdlib"));
+            }
+        }
+        for root in roots {
+            if let Some(found) = try_with_ext(root.join(sub)) {
+                return found;
+            }
+        }
+    }
+
+    // 2. 常规相对路径
+    let direct = base_dir.join(raw_path);
+    if let Some(found) = try_with_ext(direct.clone()) {
+        return found;
+    }
+    direct
+}
+
 fn resolve_imports(
     program: Program,
     cur_file: &Path,
@@ -49,13 +101,7 @@ fn resolve_imports(
     let mut local_decls = Vec::new();
     for decl in program.decls {
         if let TopDecl::Import(imp) = decl {
-            let mut target = base_dir.join(&imp.path);
-            if !target.exists() && target.extension().is_none() {
-                let with_ext = target.with_extension("ling");
-                if with_ext.exists() {
-                    target = with_ext;
-                }
-            }
+            let target = resolve_import_path(base_dir, &imp.path);
             let canon = target.canonicalize().unwrap_or_else(|_| target.clone());
             // 带别名的命名空间引入允许同一文件在不同别名下独立引入，无别名则防重复
             if imp.alias.is_none() && !visited.insert(canon) {
@@ -394,6 +440,9 @@ fn rewrite_expr_ns(expr: &mut Expr, locals: &HashSet<String>, alias: &str) {
             if let Some(c) = concurrency {
                 rewrite_expr_ns(c, locals, alias);
             }
+            rewrite_stmts_ns(body, locals, alias);
+        }
+        ExprKind::Lambda { body, .. } => {
             rewrite_stmts_ns(body, locals, alias);
         }
         ExprKind::Range { start, end } => {
@@ -1775,6 +1824,7 @@ impl Parser {
                     span: start.merge(end),
                 })
             }
+            TokenKind::KwFlow => self.parse_lambda_expr(),
             _ => {
                 self.diagnostics.push(Diagnostic::error(
                     "E1010",
@@ -1850,6 +1900,45 @@ impl Parser {
                 concurrency,
                 body,
             },
+            span: start.merge(end),
+        })
+    }
+
+    fn parse_lambda_expr(&mut self) -> Result<Expr, ()> {
+        let start = self.advance().span; // 消耗 `函数` / `流程`
+        self.expect(&TokenKind::LParen, "'（'")?;
+        let mut params = Vec::new();
+        while !self.check(&TokenKind::RParen) && !self.check(&TokenKind::Eof) {
+            let (pname, _) = self.expect_ident("闭包参数名")?;
+            // 允许可选类型注解：函数（项：整数）-》 ...
+            if self.eat(&TokenKind::Colon) {
+                let _ = self.parse_type_expr()?;
+            }
+            params.push(pname);
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+        }
+        self.expect(&TokenKind::RParen, "'）'")?;
+        // 写法 1：单表达式简写 `函数（项）-》 表达式`
+        if self.eat(&TokenKind::Arrow) {
+            let body_expr = self.parse_expr()?;
+            let end = body_expr.span;
+            return Ok(Expr {
+                kind: ExprKind::Lambda {
+                    params,
+                    body: vec![Stmt::Return {
+                        value: Some(body_expr),
+                        span: end,
+                    }],
+                },
+                span: start.merge(end),
+            });
+        }
+        // 写法 2：代码块闭包 `函数（项）｛ ... ｝`
+        let (body, end) = self.parse_stmt_block()?;
+        Ok(Expr {
+            kind: ExprKind::Lambda { params, body },
             span: start.merge(end),
         })
     }

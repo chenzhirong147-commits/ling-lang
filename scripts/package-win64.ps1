@@ -130,7 +130,7 @@ foreach ($dll in @("libgcc_s_seh-1.dll", "libwinpthread-1.dll")) {
     $p = Join-Path $BinDir $dll
     if (Test-Path $p) { Copy-Item $p (Join-Path $FullDir "toolchain") }
 }
-foreach ($f in @("crt2.o","rsbegin.o","rsend.o","libmingw32.a","libgcc.a","libgcc_eh.a","libmoldname.a","libmingwex.a","libmsvcrt.a","libkernel32.a","libadvapi32.a","libuserenv.a","libws2_32.a","libntdll.a","libbcrypt.a","libsynchronization.a")) {
+foreach ($f in @("crt2.o","rsbegin.o","rsend.o","libmingw32.a","libgcc.a","libgcc_eh.a","libmoldname.a","libmingwex.a","libmsvcrt.a","libkernel32.a","libuser32.a","libgdi32.a","libadvapi32.a","libuserenv.a","libws2_32.a","libntdll.a","libbcrypt.a","libsynchronization.a")) {
     $src = Join-Path $LibDir $f
     if (Test-Path $src) { Copy-Item $src (Join-Path $FullDir "toolchain\lib") }
 }

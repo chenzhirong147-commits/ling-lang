@@ -35,11 +35,22 @@ impl CompiledProgram {
             .finalize_definitions()
             .map_err(|e| format!("JIT 链接定稿失败: {}", e))?;
 
-        Ok(Self {
+        let compiled = Self {
             module,
             func_ids,
             clif_ir: clif_dump,
-        })
+        };
+        compiled.register_all_functions();
+        Ok(compiled)
+    }
+
+    /// 将当前模块编译好的全部灵语函数注册到运行时回调表（供原生 GUI 按钮/键盘事件直接调用）
+    pub fn register_all_functions(&self) {
+        ling_rt::clear_registered_fns();
+        for (name, &(func_id, param_count)) in &self.func_ids {
+            let ptr = self.module.get_finalized_function(func_id);
+            ling_rt::register_native_fn(name, ptr, param_count);
+        }
     }
 
     /// 直接跳转到内存中的原生机器码执行目标函数（支持 0~3 个句柄参数）
@@ -124,7 +135,16 @@ pub fn compile_to_object(mir: &MirModule, entry_name: &str) -> Result<(Vec<u8>, 
     let mir_json = serde_json::to_string(&meta_only)
         .map_err(|e| format!("序列化 MIR 元数据失败: {}", e))?;
 
-    // 3. 声明 ling_rt_aot_run(mir_ptr, mir_len, entry_fn_ptr, param_count) -> i32
+    // 3. 声明 ling_rt_register_fn 与 ling_rt_aot_run
+    let mut reg_fn_sig = module.make_signature();
+    reg_fn_sig.params.push(AbiParam::new(ptr_ty));
+    reg_fn_sig.params.push(AbiParam::new(ptr_ty));
+    reg_fn_sig.params.push(AbiParam::new(ptr_ty));
+    reg_fn_sig.params.push(AbiParam::new(types::I64));
+    let reg_fn_id = module
+        .declare_function("ling_rt_register_fn", Linkage::Import, &reg_fn_sig)
+        .map_err(|e| format!("声明 ling_rt_register_fn 失败: {}", e))?;
+
     let mut aot_run_sig = module.make_signature();
     aot_run_sig.params.push(AbiParam::new(ptr_ty));
     aot_run_sig.params.push(AbiParam::new(ptr_ty));
@@ -149,6 +169,26 @@ pub fn compile_to_object(mir: &MirModule, entry_name: &str) -> Result<(Vec<u8>, 
         let mut fb = FunctionBuilder::new(&mut ctx.func, &mut fb_ctx);
         let entry_bb = fb.create_block();
         fb.switch_to_block(entry_bb);
+
+        // 先将模块内全部用户函数注册到运行时回调表，确保 AOT .exe 中 GUI 按钮/键盘回调开箱即用
+        let reg_fref = module.declare_func_in_func(reg_fn_id, fb.func);
+        for f in &mir.functions {
+            if f.name.starts_with("__test_")
+                || f.name.starts_with("__par_body_")
+                || f.name.starts_with("__closure_")
+            {
+                continue;
+            }
+            if let Some(&(fid, pcnt)) = func_ids.get(&f.name) {
+                let (fn_name_ptr, fn_name_len) =
+                    emit_str_slice(&mut module, &mut fb, ptr_ty, &mut str_pool, &f.name)?;
+                let fref = module.declare_func_in_func(fid, fb.func);
+                let faddr = fb.ins().func_addr(ptr_ty, fref);
+                let pcnt_imm = fb.ins().iconst(types::I64, pcnt as i64);
+                fb.ins()
+                    .call(reg_fref, &[fn_name_ptr, fn_name_len, faddr, pcnt_imm]);
+            }
+        }
 
         let (mir_ptr, mir_len) =
             emit_str_slice(&mut module, &mut fb, ptr_ty, &mut str_pool, &mir_json)?;
@@ -301,6 +341,10 @@ fn register_runtime_symbols(builder: &mut JITBuilder) {
         "ling_rt_call_builtin",
         ling_rt::ling_rt_call_builtin as *const u8,
     );
+    builder.symbol(
+        "ling_rt_register_fn",
+        ling_rt::ling_rt_register_fn as *const u8,
+    );
     builder.symbol("ling_rt_call_tool", ling_rt::ling_rt_call_tool as *const u8);
     builder.symbol(
         "ling_rt_invoke_task",
@@ -316,6 +360,14 @@ fn register_runtime_symbols(builder: &mut JITBuilder) {
     builder.symbol("ling_rt_par_exec", ling_rt::ling_rt_par_exec as *const u8);
     builder.symbol("ling_rt_par_take", ling_rt::ling_rt_par_take as *const u8);
     builder.symbol("ling_rt_par_map", ling_rt::ling_rt_par_map as *const u8);
+    builder.symbol(
+        "ling_rt_make_closure",
+        ling_rt::ling_rt_make_closure as *const u8,
+    );
+    builder.symbol(
+        "ling_rt_call_closure",
+        ling_rt::ling_rt_call_closure as *const u8,
+    );
 }
 
 struct RuntimeFuncs {
@@ -351,6 +403,8 @@ struct RuntimeFuncs {
     par_exec: FuncId,
     par_take: FuncId,
     par_map: FuncId,
+    make_closure: FuncId,
+    call_closure: FuncId,
 }
 
 impl RuntimeFuncs {
@@ -477,6 +531,18 @@ impl RuntimeFuncs {
                 module,
                 "ling_rt_par_map",
                 &[ptr_ty, types::I64, types::I64, types::I64, types::I64],
+                Some(types::I64),
+            )?,
+            make_closure: decl(
+                module,
+                "ling_rt_make_closure",
+                &[ptr_ty, types::I64, types::I64, types::I64],
+                Some(types::I64),
+            )?,
+            call_closure: decl(
+                module,
+                "ling_rt_call_closure",
+                &[types::I64],
                 Some(types::I64),
             )?,
         })
@@ -809,6 +875,59 @@ fn compile_func<M: Module>(
                     let call = fb
                         .ins()
                         .call(map_ref, &[fn_ptr, iter_v, conc_v, caps_val, has_kv_imm]);
+                    let res = fb.inst_results(call)[0];
+                    fb.def_var(vars[*dst as usize], res);
+                }
+                MirInst::MakeClosure {
+                    dst,
+                    func_name,
+                    param_count,
+                    captures,
+                    has_captures,
+                } => {
+                    let &(helper_id, _) = func_ids
+                        .get(func_name)
+                        .ok_or_else(|| format!("找不到闭包目标函数 '{}'", func_name))?;
+                    let helper_fref = module.declare_func_in_func(helper_id, fb.func);
+                    let fn_ptr = fb.ins().func_addr(ptr_ty, helper_fref);
+
+                    let list_new_ref = module.declare_func_in_func(rt.list_new, fb.func);
+                    let caps_call = fb.ins().call(list_new_ref, &[]);
+                    let caps_val = fb.inst_results(caps_call)[0];
+                    if !captures.is_empty() {
+                        let push_ref = module.declare_func_in_func(rt.list_push, fb.func);
+                        for cap_r in captures {
+                            let cv = fb.use_var(vars[*cap_r as usize]);
+                            fb.ins().call(push_ref, &[caps_val, cv]);
+                        }
+                    }
+
+                    let make_ref = module.declare_func_in_func(rt.make_closure, fb.func);
+                    let pcnt_imm = fb.ins().iconst(types::I64, *param_count as i64);
+                    let has_caps_imm = fb
+                        .ins()
+                        .iconst(types::I64, if *has_captures { 1 } else { 0 });
+                    let call = fb
+                        .ins()
+                        .call(make_ref, &[fn_ptr, pcnt_imm, caps_val, has_caps_imm]);
+                    let res = fb.inst_results(call)[0];
+                    fb.def_var(vars[*dst as usize], res);
+                }
+                MirInst::CallClosure { dst, callee, args } => {
+                    let clear_ref = module.declare_func_in_func(rt.arg_clear, fb.func);
+                    fb.ins().call(clear_ref, &[]);
+                    if !args.is_empty() {
+                        let push_ref = module.declare_func_in_func(rt.arg_push, fb.func);
+                        let null_ptr = fb.ins().iconst(ptr_ty, 0);
+                        let zero_len = fb.ins().iconst(ptr_ty, 0);
+                        for a in args {
+                            let av = fb.use_var(vars[*a as usize]);
+                            fb.ins().call(push_ref, &[null_ptr, zero_len, av]);
+                        }
+                    }
+                    let callee_v = fb.use_var(vars[*callee as usize]);
+                    let call_ref = module.declare_func_in_func(rt.call_closure, fb.func);
+                    let call = fb.ins().call(call_ref, &[callee_v]);
                     let res = fb.inst_results(call)[0];
                     fb.def_var(vars[*dst as usize], res);
                 }
