@@ -65,7 +65,7 @@ fn main() {
             return;
         }
         "-V" | "--version" | "version" => {
-            println!("ling 2.1.0 (灵语纯中文原生 AI 与通用编程语言 / 全栈 0%-Rust 原生不动点快路径 + Stage-7 v5/ELF64/ARM64/WASM + 0%-Rust WASM游乐场 + 跨平台FFI标准库)");
+            println!("ling {} (灵语纯中文原生 AI 与通用编程语言 / 全栈 0%-Rust 原生不动点快路径 + Stage-7 v5/ELF64/ARM64/WASM + 0%-Rust WASM游乐场 + 跨平台FFI标准库)", env!("CARGO_PKG_VERSION"));
             return;
         }
         "lsp" => {

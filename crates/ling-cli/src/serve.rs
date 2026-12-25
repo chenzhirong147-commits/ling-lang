@@ -13,7 +13,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -320,7 +320,7 @@ pub fn run_serve(opts: ServeOptions) -> Result<(), String> {
     }
 
     println!("====================================================================");
-    println!("  灵语 API 服务已启动 (ling serve v0.7)");
+    println!("  灵语 API 服务已启动 (ling serve v{})", env!("CARGO_PKG_VERSION"));
     println!("====================================================================");
     println!("  源码文件  : {}", opts.file_path.display());
     println!("  监听地址  : http://{}", local_addr);
@@ -347,11 +347,33 @@ pub fn run_serve(opts: ServeOptions) -> Result<(), String> {
     println!("  按 Ctrl+C 停止服务");
     println!("====================================================================");
 
+    const MAX_CONCURRENT_CONNS: usize = 128;
+    let active_conns = Arc::new(AtomicUsize::new(0));
+
     for incoming in listener.incoming() {
         match incoming {
-            Ok(stream) => {
+            Ok(mut stream) => {
+                let prev = active_conns.fetch_add(1, Ordering::SeqCst);
+                if prev >= MAX_CONCURRENT_CONNS {
+                    active_conns.fetch_sub(1, Ordering::SeqCst);
+                    send_json(
+                        &mut stream,
+                        503,
+                        &state.cors_origin,
+                        &json!({ "ok": false, "error": "服务器繁忙：并发连接数已达上限" }),
+                    );
+                    continue;
+                }
                 let st = Arc::clone(&state);
+                let counter = Arc::clone(&active_conns);
                 thread::spawn(move || {
+                    struct ConnGuard(Arc<AtomicUsize>);
+                    impl Drop for ConnGuard {
+                        fn drop(&mut self) {
+                            self.0.fetch_sub(1, Ordering::SeqCst);
+                        }
+                    }
+                    let _guard = ConnGuard(counter);
                     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         handle_connection(stream, &st);
                     }));
@@ -366,12 +388,12 @@ pub fn run_serve(opts: ServeOptions) -> Result<(), String> {
 }
 
 fn watch_loop(state: Arc<ServerState>, preferred_entry: Option<String>) {
-    let mut last_mtime = file_mtime(&state.file_path);
+    let mut last_sig = compute_watch_signature(&state.file_path);
     loop {
         thread::sleep(Duration::from_millis(500));
-        let now_mtime = file_mtime(&state.file_path);
-        if now_mtime.is_some() && now_mtime != last_mtime {
-            last_mtime = now_mtime;
+        let now_sig = compute_watch_signature(&state.file_path);
+        if now_sig != last_sig {
+            last_sig = now_sig;
             let next_count = state
                 .bundle
                 .read()
@@ -383,7 +405,7 @@ fn watch_loop(state: Arc<ServerState>, preferred_entry: Option<String>) {
                         *guard = Arc::new(new_bundle);
                     }
                     println!(
-                        "[热重载 #{}] 检测到文件修改，已自动重新编译并生效！",
+                        "[热重载 #{}] 检测到源码变动，已自动重新编译并生效！",
                         next_count
                     );
                 }
@@ -396,6 +418,28 @@ fn watch_loop(state: Arc<ServerState>, preferred_entry: Option<String>) {
             }
         }
     }
+}
+
+fn compute_watch_signature(entry: &Path) -> Vec<(PathBuf, Option<SystemTime>)> {
+    let mut files = vec![entry.to_path_buf()];
+    if let Some(dir) = entry.parent() {
+        if let Ok(rd) = fs::read_dir(dir) {
+            for ent in rd.flatten() {
+                let p = ent.path();
+                if p.extension().and_then(|e| e.to_str()) == Some("ling") && p != entry {
+                    files.push(p);
+                }
+            }
+        }
+    }
+    files.sort();
+    files
+        .into_iter()
+        .map(|p| {
+            let m = file_mtime(&p);
+            (p, m)
+        })
+        .collect()
 }
 
 fn file_mtime(path: &Path) -> Option<SystemTime> {
@@ -449,7 +493,7 @@ fn handle_connection(mut stream: TcpStream, state: &ServerState) {
                 &state.cors_origin,
                 &json!({
                     "ok": true,
-                    "version": "0.7.0",
+                    "version": env!("CARGO_PKG_VERSION"),
                     "file": state.file_path.to_string_lossy(),
                     "default_entry": bundle.default_entry,
                     "flows": flows,
@@ -1429,7 +1473,7 @@ fn build_openapi_spec(file_path: &Path, bundle: &CompiledBundle) -> Value {
         "openapi": "3.0.3",
         "info": {
             "title": format!("灵语 API 服务 - {}", file_path.file_name().and_then(|s| s.to_str()).unwrap_or("app.ling")),
-            "version": "0.7.0"
+            "version": env!("CARGO_PKG_VERSION")
         },
         "paths": paths
     })

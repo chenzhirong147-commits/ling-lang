@@ -1,5 +1,5 @@
 ﻿param(
-    [string]$Version = "0.7.0"
+    [string]$Version = "2.2.0"
 )
 
 $ErrorActionPreference = "Stop"
@@ -24,7 +24,7 @@ $ErrorActionPreference = "Stop"
 $SourceDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 
 Write-Host "================================================" -ForegroundColor Cyan
-Write-Host "  灵语（Ling）v0.7 Windows 一键安装程序" -ForegroundColor Cyan
+Write-Host "  灵语（Ling）v2.2 Windows 一键安装程序" -ForegroundColor Cyan
 Write-Host "================================================" -ForegroundColor Cyan
 Write-Host "安装目录: $InstallDir"
 

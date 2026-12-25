@@ -371,11 +371,20 @@ async function initSelfhostWasm() {
 
 function writeSelfhostStr(str) {
   const bytes = enc.encode(str);
-  const ptr = Number(selfhostWasm.ling_wasm_alloc(BigInt(bytes.length + 1)));
+  const allocSize = BigInt(bytes.length + 1);
+  const ptr = Number(selfhostWasm.ling_wasm_alloc(allocSize));
   if (bytes.length > 0) {
     new Uint8Array(selfhostWasm.memory.buffer, ptr, bytes.length).set(bytes);
   }
-  return { ptr: BigInt(ptr), len: BigInt(bytes.length) };
+  return { ptr: BigInt(ptr), len: BigInt(bytes.length), allocSize };
+}
+
+function freeSelfhostStr(s) {
+  if (selfhostWasm && typeof selfhostWasm.ling_wasm_free === "function" && s && s.ptr) {
+    try {
+      selfhostWasm.ling_wasm_free(s.ptr, s.allocSize || s.len + 1n);
+    } catch {}
+  }
 }
 
 function readSelfhostResult() {
@@ -395,8 +404,12 @@ function readLegacyWasmResult() {
 function wasmCheck(src) {
   if (selfhostWasm && typeof selfhostWasm.ling_wasm_check === "function") {
     const s = writeSelfhostStr(src);
-    selfhostWasm.ling_wasm_check(s.ptr, s.len);
-    return JSON.parse(readSelfhostResult());
+    try {
+      selfhostWasm.ling_wasm_check(s.ptr, s.len);
+      return JSON.parse(readSelfhostResult());
+    } finally {
+      freeSelfhostStr(s);
+    }
   }
   const bytes = enc.encode(src);
   const ptr = wasm.ling_wasm_alloc(bytes.length || 1);
@@ -409,8 +422,12 @@ function wasmCheck(src) {
 function wasmFmt(src) {
   if (selfhostWasm && typeof selfhostWasm.ling_wasm_fmt === "function") {
     const s = writeSelfhostStr(src);
-    selfhostWasm.ling_wasm_fmt(s.ptr, s.len);
-    return readSelfhostResult();
+    try {
+      selfhostWasm.ling_wasm_fmt(s.ptr, s.len);
+      return readSelfhostResult();
+    } finally {
+      freeSelfhostStr(s);
+    }
   }
   const bytes = enc.encode(src);
   const ptr = wasm.ling_wasm_alloc(bytes.length || 1);
@@ -424,8 +441,13 @@ function wasmSapParse(src, raw) {
   if (selfhostWasm && typeof selfhostWasm.ling_wasm_sap_parse === "function") {
     const a = writeSelfhostStr(src);
     const b = writeSelfhostStr(raw);
-    selfhostWasm.ling_wasm_sap_parse(a.ptr, a.len, b.ptr, b.len);
-    return JSON.parse(readSelfhostResult());
+    try {
+      selfhostWasm.ling_wasm_sap_parse(a.ptr, a.len, b.ptr, b.len);
+      return JSON.parse(readSelfhostResult());
+    } finally {
+      freeSelfhostStr(b);
+      freeSelfhostStr(a);
+    }
   }
   const ba = enc.encode(src);
   const bb = enc.encode(raw);
@@ -454,8 +476,12 @@ function switchTab(tab) {
 function wasmDumpIr(src) {
   if (selfhostWasm && typeof selfhostWasm.ling_wasm_dump_ir === "function") {
     const s = writeSelfhostStr(src);
-    const ok = selfhostWasm.ling_wasm_dump_ir(s.ptr, s.len);
-    return { ok: ok === 1n, text: readSelfhostResult() };
+    try {
+      const ok = selfhostWasm.ling_wasm_dump_ir(s.ptr, s.len);
+      return { ok: ok === 1n, text: readSelfhostResult() };
+    } finally {
+      freeSelfhostStr(s);
+    }
   }
   return { ok: Boolean(lastCheck && lastCheck.ok), text: (lastCheck && lastCheck.mir) || "" };
 }

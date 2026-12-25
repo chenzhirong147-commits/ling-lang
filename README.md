@@ -1,15 +1,15 @@
-# 灵语（Ling）v2.0
+# 灵语（Ling）v2.2
 
-> **专为中文开发者设计的纯中文强类型原生 AI 与通用编程语言（已完成 v2.0 全面脱壳自举：默认全栈自举主路径 + 0%-Rust Stage-7 v5 原生编译器与多模块二进制 + 三阶段逐字节不动点原生驱动 + 0%-Rust 纯灵语全功能 WASM 游乐场 + Linux ELF64 / ARM64 Mach-O & ELF64 / WebAssembly 1.0 多后端 + 15 大跨平台纯 `.ling` 标准库！）**  
-> 彻底纯中文语法（39 个精简中文关键字 + 107 个纯中文内置原语 + 15 大纯 `.ling` 自举标准库 + 零键盘切换）+ 结构体/枚举方法（`实现` + `自身`）+ 泛型单态化与代数枚举解构匹配 + 原生多线程任务/`并行 遍历`/安全通道 + Mark-Sweep & Arena 安全 GC + 原生 AI `任务` 直编译 + 包管理器 + 真步进 DAP / 标准 JSON LSP + 跨平台 Win64 PE32+ / Linux ELF64 / macOS & Linux ARM64 / WebAssembly 1.0 原生后端。
+> **专为中文开发者设计的纯中文强类型原生 AI 与通用编程语言（已完成 v2.2 全面脱壳自举与跨平台加固：默认全栈自举主路径 + 0%-Rust Stage-7 v5 原生编译器与多模块二进制 + 三阶段逐字节不动点原生驱动 + 0%-Rust 纯灵语全功能 WASM 游乐场 + Linux ELF64 / ARM64 Mach-O & ELF64 / WebAssembly 1.0 多后端 + 15 个跨平台纯 `.ling` 标准库！）**  
+> 彻底纯中文语法（39 个精简中文关键字 + 109 个纯中文内置原语 + 15 个纯 `.ling` 自举标准库 + 零键盘切换）+ 结构体/枚举方法（`实现` + `自身`）+ 泛型与代数枚举解构匹配 + 原生多线程任务/`并行 遍历`/安全通道 + 精确根栈 Mark-Sweep & Arena GC + 跨函数异常栈展开 + 原生 AI `任务` + 包管理器 + 真步进 DAP / 标准 JSON LSP + 跨平台 Win64 PE32+ / Linux ELF64 / macOS & Linux ARM64 / WebAssembly 1.0 原生后端。
 >
 > 📖 **完整学习文档**：[《灵语语法手册与学习指南》](docs/语法手册.md) · [0%-Rust 纯灵语全功能 WASM 在线编译器 Playground](playground/index.html)
 
-## 核心自举里程碑（v2.0.0）
+## 核心自举里程碑（v2.2.0）
 
-### 1. 默认全栈自举主路径与全仓工具链（`bootstrap/`，25 个纯 `.ling` 模块）
+### 1. 默认全栈自举主路径与全仓工具链（`bootstrap/`，26 个纯 `.ling` 模块）
 - **默认自举优先**：`ling check|fmt|doc|gen|dump-ast|dump-ir|init|add|install|remove|pkg|eval|bench|lsp|dap|repl|serve|build` 均**默认直连纯 `.ling` 自举引擎**（`--selfhost` 连同 `run`/`test` 切至纯 `.ling` 解释器，`--rust` / `LING_SELFHOST=0` 可按需回退 Rust）。
-- **VS Code 插件默认自举**（[editors/vscode-ling](editors/vscode-ling/package.json) v2.0.0）：`ling.useSelfhostLsp` 与 `ling.useSelfhostDap` 默认启用纯 `.ling` 语言服务器与真步进调试器。
+- **VS Code 插件默认自举**（[editors/vscode-ling](editors/vscode-ling/package.json) v2.2.0）：`ling.useSelfhostLsp` 与 `ling.useSelfhostDap` 默认启用跨平台（Win32 / POSIX libc）纯 `.ling` 语言服务器与真步进调试器。
 - **纯 `.ling` 构建打包器**（[灵语构建打包器.ling](bootstrap/灵语构建打包器.ling)）：内置 RFC4648 Base64 编码器、WASM 离线 JS Bundle 打包器与发行清单生成器，取代 PowerShell 打包脚本。
 
 ### 2. Stage-7 v5 0%-Rust 全语言原生运行时 + 多模块独立二进制
@@ -28,8 +28,8 @@
 - **Linux x86-64 ELF64 v2**（[灵语ELF后端.ling](bootstrap/灵语ELF后端.ling)）：零 glibc `sys_mmap` 堆 + 哈希映射 + ADT 解构 + Mark-Sweep 复用 GC + `sys_sched_yield`/`sys_clone` 并发通道。
 - **ARM64 (AArch64) 原生后端**（[灵语ARM64后端.ling](bootstrap/灵语ARM64后端.ling)）：100% 纯 `.ling` ARMv8-A 机器码编码器，直出合法 **macOS Apple Silicon Mach-O 64** 与 **Linux AArch64 ELF64** 原生二进制。
 
-### 6. 15 大跨平台纯 `.ling` 标准库（`stdlib/`）
-- 包含：`数学库`、`集合库`、`文本库`、`正则库`（PikeVM 线性时间防灾难回溯）、`结构解析`（递归 JSON 编解码 + 5 阶段 SAP）、`系统库`（Windows/Linux/macOS 跨平台 FFI）、`网络库`（WinSock2/WinHTTP + Linux/macOS POSIX/libcurl FFI）、`窗口库`（Win32 + Linux GTK3 + macOS AppKit FFI）、`数据表`、`关系数据库`、`知识库`、`模型协议`、`人工智能库`、`自进化引擎`。
+### 6. 15 个跨平台纯 `.ling` 标准库（`stdlib/`）
+- 包含：`数学库`、`集合库`、`文本库`、`正则库`（PikeVM 线性时间防灾难回溯）、`结构解析`（递归 JSON 编解码 + 5 阶段 SAP）、`系统库`（Windows/Linux/macOS 跨平台 FFI）、`网络库`（WinSock2/WinHTTP + Linux/macOS POSIX/libcurl FFI）、`窗口库`、`纯灵语窗口库`（Win32 + Linux GTK3/macOS AppKit FFI）、`数据表`、`关系数据库`、`知识库`、`模型协议`、`人工智能库`、`自进化引擎`。
 
 ## 快速开始
 

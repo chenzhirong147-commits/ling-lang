@@ -413,4 +413,109 @@ mod tests {
             .unwrap();
         assert_eq!(merged, Some(LingVal::Int(99)));
     }
+
+    #[test]
+    fn test_p0_exception_unwinding_real_gc_runtime_env_and_const_safety() {
+        let mut s = ReplSession::new(RuntimeConfig {
+            mock_mode: true,
+            ..Default::default()
+        });
+
+        // 1. 跨函数异常栈展开：被调函数抛出后必须立即中止被调函数和调用方 try 块后续语句
+        s.eval_input(
+            "函数 内层抛错（日志：文本【】）-》 整数 ｛\n\
+             追加（日志，“进入内层”）\n\
+             抛出 “深层故障”\n\
+             追加（日志，“不应执行内层后续”）\n\
+             返回 999\n\
+             ｝",
+        )
+        .unwrap();
+        s.eval_input(
+            "函数 测栈展开（）-》 文本 ｛\n\
+             日志 ＝ 【】\n\
+             尝试 ｛\n\
+             内层抛错（日志）\n\
+             追加（日志，“不应执行外层后续”）\n\
+             ｝ 捕获 错 ｛\n\
+             追加（日志，“捕获：” ＋ 错）\n\
+             ｝\n\
+             返回 拼接（日志，“|”）\n\
+             ｝",
+        )
+        .unwrap();
+        assert_eq!(
+            s.eval_input("测栈展开（）").unwrap(),
+            Some(LingVal::str("进入内层|捕获：深层故障"))
+        );
+
+        // 2. 真实 Mark-Sweep GC：单函数紧密循环内分配大量临时字符串并触发回收，不泄漏且保活对象完好
+        s.eval_input(
+            "函数 测循环真GC（）-》 整数【】 ｛\n\
+             常驻 ＝ “核心数据” ＋ “_保活”\n\
+             遍历 位 在 0。。6000 ｛\n\
+             临时 ＝ “短暂对象_” ＋ 转文本（位）\n\
+             ｝\n\
+             统计 ＝ 内存回收（）\n\
+             若 常驻 ！＝ “核心数据_保活” ｛ 返回 【-1，0，0】 ｝\n\
+             返回 【统计【“累计回收”】，统计【“活跃句柄”】，统计【“堆总槽位”】】\n\
+             ｝",
+        )
+        .unwrap();
+        let gc_res = s.eval_input("测循环真GC（）").unwrap();
+        match gc_res {
+            Some(LingVal::List(items)) => {
+                let reclaimed = match items.first() {
+                    Some(LingVal::Int(n)) => *n,
+                    _ => 0,
+                };
+                let active = match items.get(1) {
+                    Some(LingVal::Int(n)) => *n,
+                    _ => 999999,
+                };
+                let total_slots = match items.get(2) {
+                    Some(LingVal::Int(n)) => *n,
+                    _ => 999999,
+                };
+                assert!(reclaimed >= 5000, "应回收至少 5000 个临时对象，实际 {}", reclaimed);
+                assert!(active < 32, "回收后活跃句柄应极小，实际 {}", active);
+                assert!(total_slots < 8500, "12000+ 次分配应被自动 GC 水位限制在 8500 槽位内，实际 {}", total_slots);
+            }
+            other => panic!("期望列表，得到 {:?}", other),
+        }
+
+        // 3. 运行期 环境() 读取（不是编译期固化）
+        std::env::set_var("LING_P0_RUNTIME_ENV_TEST", "动态值A");
+        s.eval_input("函数 读动态环境（）-》 文本 ｛ 返回 环境（“LING_P0_RUNTIME_ENV_TEST”） ｝")
+            .unwrap();
+        assert_eq!(
+            s.eval_input("读动态环境（）").unwrap(),
+            Some(LingVal::str("动态值A"))
+        );
+        std::env::set_var("LING_P0_RUNTIME_ENV_TEST", "动态值B");
+        assert_eq!(
+            s.eval_input("读动态环境（）").unwrap(),
+            Some(LingVal::str("动态值B"))
+        );
+        std::env::remove_var("LING_P0_RUNTIME_ENV_TEST");
+
+        // 4. 常量结构字段与闭包内常量修改必须报 E2031
+        let bad_const_field = ling_parser::parse(
+            "结构 盒 ｛ 值：整数 ｝\n函数 测（）-》 整数 ｛ 常量 器 ＝ 盒 ｛ 值：1 ｝\n 器。值 ＝ 2\n 返回 器。值 ｝",
+        )
+        .unwrap();
+        let errs = ling_sema::check(&bad_const_field).unwrap_err();
+        assert!(errs.iter().any(|d| d.code == "E2031"));
+
+        let bad_const_lambda = ling_parser::parse(
+            "函数 测（）-》 整数 ｛ 常量 限 ＝ 10\n 闭 ＝ 函数（甲）｛ 限 ＝ 甲\n 返回 限 ｝\n 返回 1 ｝",
+        )
+        .unwrap();
+        let errs2 = ling_sema::check(&bad_const_lambda).unwrap_err();
+        assert!(errs2.iter().any(|d| d.code == "E2031"));
+
+        // 5. 整数字面量溢出必须报 E0003
+        let overflow_err = ling_parser::parse("函数 测（）-》 整数 ｛ 返回 99999999999999999999999 ｝").unwrap_err();
+        assert!(overflow_err.iter().any(|d| d.code == "E0003"));
+    }
 }

@@ -23,7 +23,7 @@ jobs:
             echo "Checking $f"
             cargo run -p ling-cli -- check "$f"
           done
-      - name: Run native JIT test suites (v0.4 - v0.7 + Bootstrap Stages 1-5)
+      - name: Run cross-platform JIT + selfhost tool & backend test suites
         run: |
           cargo run -p ling-cli -- test examples/06_循环与模块引入.ling
           cargo run -p ling-cli -- test examples/09_异常捕获与枚举匹配.ling
@@ -34,15 +34,26 @@ jobs:
           cargo run -p ling-cli -- test examples/04_回归测试示例.ling --mock
           cargo run -p ling-cli -- test bootstrap/灵语词法器.ling
           cargo run -p ling-cli -- test bootstrap/灵语类型检查器.ling
+          cargo run -p ling-cli -- test bootstrap/灵语包管理器.ling
+          cargo run -p ling-cli -- test bootstrap/灵语文档生成器.ling
+          cargo run -p ling-cli -- test bootstrap/灵语ELF后端.ling
+          cargo run -p ling-cli -- test bootstrap/灵语ARM64后端.ling
       - name: Run Windows FFI + Stage-6/7 native x86-64 self-hosting tests
         if: runner.os == 'Windows'
         run: |
           cargo run -p ling-cli -- test examples/17_纯灵语标准库全家桶验收.ling
           cargo run -p ling-cli -- test bootstrap/灵语原生后端.ling
-      - name: Smoke test ling doc & ling bench
+          cargo run -p ling-cli -- test bootstrap/灵语Stage7全自举编译器.ling
+      - name: Smoke test ling doc, bench & multi-backend build
+        shell: bash
         run: |
-          cargo run -p ling-cli -- doc examples/18_v07方法泛型代数枚举与并发.ling -o /tmp/ling_api.md
+          mkdir -p target/ci-smoke
+          cargo run -p ling-cli -- doc examples/18_v07方法泛型代数枚举与并发.ling -o target/ci-smoke/ling_api.md
+          cargo run -p ling-cli -- doc examples/18_v07方法泛型代数枚举与并发.ling --html -o target/ci-smoke/ling_api.html
           cargo run -p ling-cli -- bench examples/18_v07方法泛型代数枚举与并发.ling --entry 并发管道测试 -n 20 -w 2
+          cargo run -p ling-cli -- build examples/19_s7_sample.ling --backend wasm -o target/ci-smoke/demo.wasm
+          cargo run -p ling-cli -- build examples/19_s7_sample.ling --backend elf -o target/ci-smoke/demo.elf
+          cargo run -p ling-cli -- build examples/19_s7_sample.ling --backend arm64 -o target/ci-smoke/demo.macho
 
   wasm-check:
     runs-on: ubuntu-latest

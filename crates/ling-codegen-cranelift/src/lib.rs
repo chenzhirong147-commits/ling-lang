@@ -1,6 +1,6 @@
 use cranelift_codegen::entity::EntityRef;
 use cranelift_codegen::ir::condcodes::IntCC;
-use cranelift_codegen::ir::{types, AbiParam, InstBuilder, Value};
+use cranelift_codegen::ir::{types, AbiParam, InstBuilder, StackSlotData, StackSlotKind, Value};
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_jit::{JITBuilder, JITModule};
@@ -322,6 +322,18 @@ fn register_runtime_symbols(builder: &mut JITBuilder) {
         "ling_rt_try_take_err",
         ling_rt::ling_rt_try_take_err as *const u8,
     );
+    builder.symbol(
+        "ling_rt_has_err",
+        ling_rt::ling_rt_has_err as *const u8,
+    );
+    builder.symbol(
+        "ling_rt_gc_frame_push",
+        ling_rt::ling_rt_gc_frame_push as *const u8,
+    );
+    builder.symbol(
+        "ling_rt_gc_frame_pop",
+        ling_rt::ling_rt_gc_frame_pop as *const u8,
+    );
     builder.symbol("ling_rt_throw", ling_rt::ling_rt_throw as *const u8);
     builder.symbol(
         "ling_rt_struct_new",
@@ -400,6 +412,9 @@ struct RuntimeFuncs {
     try_enter: FuncId,
     try_exit: FuncId,
     try_take_err: FuncId,
+    has_err: FuncId,
+    gc_frame_push: FuncId,
+    gc_frame_pop: FuncId,
     throw_fn: FuncId,
     struct_new: FuncId,
     struct_set: FuncId,
@@ -479,6 +494,9 @@ impl RuntimeFuncs {
             try_enter: decl(module, "ling_rt_try_enter", &[], None)?,
             try_exit: decl(module, "ling_rt_try_exit", &[], None)?,
             try_take_err: decl(module, "ling_rt_try_take_err", &[], Some(types::I64))?,
+            has_err: decl(module, "ling_rt_has_err", &[], Some(types::I64))?,
+            gc_frame_push: decl(module, "ling_rt_gc_frame_push", &[ptr_ty, ptr_ty], None)?,
+            gc_frame_pop: decl(module, "ling_rt_gc_frame_pop", &[], None)?,
             throw_fn: decl(module, "ling_rt_throw", &[types::I64], None)?,
             struct_new: decl(
                 module,
@@ -623,16 +641,42 @@ fn compile_func<M: Module>(
         vars.push(var);
     }
 
+    let root_slot = if mir_fn.num_regs > 0 {
+        Some(fb.create_sized_stack_slot(StackSlotData::new(
+            StackSlotKind::ExplicitSlot,
+            mir_fn.num_regs * 8,
+            3,
+        )))
+    } else {
+        None
+    };
+
+    let def_reg = |fb: &mut FunctionBuilder, reg: u32, val: Value| {
+        fb.def_var(vars[reg as usize], val);
+        if let Some(slot) = root_slot {
+            fb.ins().stack_store(val, slot, (reg * 8) as i32);
+        }
+    };
+
     fb.append_block_params_for_function_params(clif_blocks[0]);
     fb.switch_to_block(clif_blocks[0]);
     let zero = fb.ins().iconst(types::I64, 0);
     for (idx, &v) in vars.iter().enumerate() {
-        if idx < mir_fn.params.len() {
-            let pval = fb.block_params(clif_blocks[0])[idx];
-            fb.def_var(v, pval);
+        let init_v = if idx < mir_fn.params.len() {
+            fb.block_params(clif_blocks[0])[idx]
         } else {
-            fb.def_var(v, zero);
+            zero
+        };
+        fb.def_var(v, init_v);
+        if let Some(slot) = root_slot {
+            fb.ins().stack_store(init_v, slot, (idx * 8) as i32);
         }
+    }
+    if let Some(slot) = root_slot {
+        let sptr = fb.ins().stack_addr(ptr_ty, slot, 0);
+        let slen = fb.ins().iconst(ptr_ty, mir_fn.num_regs as i64);
+        let push_ref = module.declare_func_in_func(rt.gc_frame_push, fb.func);
+        fb.ins().call(push_ref, &[sptr, slen]);
     }
 
     for (b_idx, bb) in mir_fn.blocks.iter().enumerate() {
@@ -647,38 +691,38 @@ fn compile_func<M: Module>(
                     let imm = fb.ins().iconst(types::I64, *value);
                     let call = fb.ins().call(fref, &[imm]);
                     let res = fb.inst_results(call)[0];
-                    fb.def_var(vars[*dst as usize], res);
+                    def_reg(&mut fb, *dst, res);
                 }
                 MirInst::ConstFloat { dst, value } => {
                     let fref = module.declare_func_in_func(rt.const_float, fb.func);
                     let imm = fb.ins().iconst(types::I64, value.to_bits() as i64);
                     let call = fb.ins().call(fref, &[imm]);
                     let res = fb.inst_results(call)[0];
-                    fb.def_var(vars[*dst as usize], res);
+                    def_reg(&mut fb, *dst, res);
                 }
                 MirInst::ConstBool { dst, value } => {
                     let fref = module.declare_func_in_func(rt.const_bool, fb.func);
                     let imm = fb.ins().iconst(types::I64, if *value { 1 } else { 0 });
                     let call = fb.ins().call(fref, &[imm]);
                     let res = fb.inst_results(call)[0];
-                    fb.def_var(vars[*dst as usize], res);
+                    def_reg(&mut fb, *dst, res);
                 }
                 MirInst::ConstNull { dst } => {
                     let fref = module.declare_func_in_func(rt.const_null, fb.func);
                     let call = fb.ins().call(fref, &[]);
                     let res = fb.inst_results(call)[0];
-                    fb.def_var(vars[*dst as usize], res);
+                    def_reg(&mut fb, *dst, res);
                 }
                 MirInst::ConstStr { dst, value } => {
                     let (ptr, len) = emit_str_slice(module, &mut fb, ptr_ty, str_pool, value)?;
                     let fref = module.declare_func_in_func(rt.const_str, fb.func);
                     let call = fb.ins().call(fref, &[ptr, len]);
                     let res = fb.inst_results(call)[0];
-                    fb.def_var(vars[*dst as usize], res);
+                    def_reg(&mut fb, *dst, res);
                 }
                 MirInst::Copy { dst, src } => {
                     let val = fb.use_var(vars[*src as usize]);
-                    fb.def_var(vars[*dst as usize], val);
+                    def_reg(&mut fb, *dst, val);
                 }
                 MirInst::ListNew { dst, items } => {
                     let new_ref = module.declare_func_in_func(rt.list_new, fb.func);
@@ -689,7 +733,7 @@ fn compile_func<M: Module>(
                         let iv = fb.use_var(vars[item_reg as usize]);
                         fb.ins().call(push_ref, &[list_val, iv]);
                     }
-                    fb.def_var(vars[*dst as usize], list_val);
+                    def_reg(&mut fb, *dst, list_val);
                 }
                 MirInst::MapNew { dst, pairs } => {
                     let new_ref = module.declare_func_in_func(rt.map_new, fb.func);
@@ -701,7 +745,7 @@ fn compile_func<M: Module>(
                         let vv = fb.use_var(vars[vr as usize]);
                         fb.ins().call(set_ref, &[map_val, kv, vv]);
                     }
-                    fb.def_var(vars[*dst as usize], map_val);
+                    def_reg(&mut fb, *dst, map_val);
                 }
                 MirInst::StructNew { dst, name, fields } => {
                     let (ptr, len) = emit_str_slice(module, &mut fb, ptr_ty, str_pool, name)?;
@@ -715,7 +759,7 @@ fn compile_func<M: Module>(
                         let fv = fb.use_var(vars[*f_reg as usize]);
                         fb.ins().call(set_ref, &[obj_val, fptr, flen, fv]);
                     }
-                    fb.def_var(vars[*dst as usize], obj_val);
+                    def_reg(&mut fb, *dst, obj_val);
                 }
                 MirInst::EnumNew {
                     dst,
@@ -739,7 +783,7 @@ fn compile_func<M: Module>(
                     let fref = module.declare_func_in_func(rt.enum_new, fb.func);
                     let call = fb.ins().call(fref, &[tptr, tlen, vptr, vlen]);
                     let res = fb.inst_results(call)[0];
-                    fb.def_var(vars[*dst as usize], res);
+                    def_reg(&mut fb, *dst, res);
                 }
                 MirInst::EnumIsVariant {
                     dst,
@@ -751,7 +795,7 @@ fn compile_func<M: Module>(
                     let vv = fb.use_var(vars[*value as usize]);
                     let call = fb.ins().call(fref, &[vv, vptr, vlen]);
                     let res = fb.inst_results(call)[0];
-                    fb.def_var(vars[*dst as usize], res);
+                    def_reg(&mut fb, *dst, res);
                 }
                 MirInst::EnumField { dst, value, index } => {
                     let fref = module.declare_func_in_func(rt.enum_field, fb.func);
@@ -759,7 +803,7 @@ fn compile_func<M: Module>(
                     let idx_imm = fb.ins().iconst(types::I64, *index as i64);
                     let call = fb.ins().call(fref, &[vv, idx_imm]);
                     let res = fb.inst_results(call)[0];
-                    fb.def_var(vars[*dst as usize], res);
+                    def_reg(&mut fb, *dst, res);
                 }
                 MirInst::CallMethod {
                     dst,
@@ -783,7 +827,7 @@ fn compile_func<M: Module>(
                     let ov = fb.use_var(vars[*object as usize]);
                     let call = fb.ins().call(fref, &[ov, mptr, mlen]);
                     let res = fb.inst_results(call)[0];
-                    fb.def_var(vars[*dst as usize], res);
+                    def_reg(&mut fb, *dst, res);
                 }
                 MirInst::IndexGet { dst, target, index } => {
                     let fref = module.declare_func_in_func(rt.index_get, fb.func);
@@ -791,7 +835,7 @@ fn compile_func<M: Module>(
                     let iv = fb.use_var(vars[*index as usize]);
                     let call = fb.ins().call(fref, &[tv, iv]);
                     let res = fb.inst_results(call)[0];
-                    fb.def_var(vars[*dst as usize], res);
+                    def_reg(&mut fb, *dst, res);
                 }
                 MirInst::IndexSet {
                     target,
@@ -832,7 +876,13 @@ fn compile_func<M: Module>(
                     let fref = module.declare_func_in_func(rt.try_take_err, fb.func);
                     let call = fb.ins().call(fref, &[]);
                     let res = fb.inst_results(call)[0];
-                    fb.def_var(vars[*dst as usize], res);
+                    def_reg(&mut fb, *dst, res);
+                }
+                MirInst::TryHasErr { dst } => {
+                    let fref = module.declare_func_in_func(rt.has_err, fb.func);
+                    let call = fb.ins().call(fref, &[]);
+                    let res = fb.inst_results(call)[0];
+                    def_reg(&mut fb, *dst, res);
                 }
                 MirInst::Unary { dst, op, src } => {
                     let fref = module.declare_func_in_func(rt.unary, fb.func);
@@ -840,7 +890,7 @@ fn compile_func<M: Module>(
                     let v = fb.use_var(vars[*src as usize]);
                     let call = fb.ins().call(fref, &[opc, v]);
                     let res = fb.inst_results(call)[0];
-                    fb.def_var(vars[*dst as usize], res);
+                    def_reg(&mut fb, *dst, res);
                 }
                 MirInst::Binary {
                     dst,
@@ -854,7 +904,7 @@ fn compile_func<M: Module>(
                     let rv = fb.use_var(vars[*right as usize]);
                     let call = fb.ins().call(fref, &[opc, lv, rv]);
                     let res = fb.inst_results(call)[0];
-                    fb.def_var(vars[*dst as usize], res);
+                    def_reg(&mut fb, *dst, res);
                 }
                 MirInst::FieldGet { dst, object, field } => {
                     let (ptr, len) = emit_str_slice(module, &mut fb, ptr_ty, str_pool, field)?;
@@ -862,7 +912,7 @@ fn compile_func<M: Module>(
                     let obj = fb.use_var(vars[*object as usize]);
                     let call = fb.ins().call(fref, &[obj, ptr, len]);
                     let res = fb.inst_results(call)[0];
-                    fb.def_var(vars[*dst as usize], res);
+                    def_reg(&mut fb, *dst, res);
                 }
                 MirInst::InvokeTask {
                     dst,
@@ -874,7 +924,7 @@ fn compile_func<M: Module>(
                     let fref = module.declare_func_in_func(rt.invoke_task, fb.func);
                     let call = fb.ins().call(fref, &[ptr, len]);
                     let res = fb.inst_results(call)[0];
-                    fb.def_var(vars[*dst as usize], res);
+                    def_reg(&mut fb, *dst, res);
                 }
                 MirInst::CallTool {
                     dst,
@@ -886,7 +936,7 @@ fn compile_func<M: Module>(
                     let fref = module.declare_func_in_func(rt.call_tool, fb.func);
                     let call = fb.ins().call(fref, &[ptr, len]);
                     let res = fb.inst_results(call)[0];
-                    fb.def_var(vars[*dst as usize], res);
+                    def_reg(&mut fb, *dst, res);
                 }
                 MirInst::CallBuiltin { dst, name, args } => {
                     let named: Vec<(Option<String>, u32)> =
@@ -896,7 +946,7 @@ fn compile_func<M: Module>(
                     let fref = module.declare_func_in_func(rt.call_builtin, fb.func);
                     let call = fb.ins().call(fref, &[ptr, len]);
                     let res = fb.inst_results(call)[0];
-                    fb.def_var(vars[*dst as usize], res);
+                    def_reg(&mut fb, *dst, res);
                 }
                 MirInst::CallFlow {
                     dst,
@@ -917,7 +967,7 @@ fn compile_func<M: Module>(
                     }
                     let call = fb.ins().call(fref, &call_args);
                     let res = fb.inst_results(call)[0];
-                    fb.def_var(vars[*dst as usize], res);
+                    def_reg(&mut fb, *dst, res);
                 }
                 MirInst::ParallelInvoke { items } => {
                     let begin_ref = module.declare_func_in_func(rt.par_begin, fb.func);
@@ -952,7 +1002,7 @@ fn compile_func<M: Module>(
                         let idx_val = fb.ins().iconst(types::I64, idx as i64);
                         let call = fb.ins().call(take_ref, &[idx_val]);
                         let res = fb.inst_results(call)[0];
-                        fb.def_var(vars[item.dst as usize], res);
+                        def_reg(&mut fb, item.dst, res);
                     }
                 }
                 MirInst::ParallelMap {
@@ -988,7 +1038,7 @@ fn compile_func<M: Module>(
                         .ins()
                         .call(map_ref, &[fn_ptr, iter_v, conc_v, caps_val, has_kv_imm]);
                     let res = fb.inst_results(call)[0];
-                    fb.def_var(vars[*dst as usize], res);
+                    def_reg(&mut fb, *dst, res);
                 }
                 MirInst::MakeClosure {
                     dst,
@@ -1023,7 +1073,7 @@ fn compile_func<M: Module>(
                         .ins()
                         .call(make_ref, &[fn_ptr, pcnt_imm, caps_val, has_caps_imm]);
                     let res = fb.inst_results(call)[0];
-                    fb.def_var(vars[*dst as usize], res);
+                    def_reg(&mut fb, *dst, res);
                 }
                 MirInst::CallClosure { dst, callee, args } => {
                     let clear_ref = module.declare_func_in_func(rt.arg_clear, fb.func);
@@ -1041,7 +1091,7 @@ fn compile_func<M: Module>(
                     let call_ref = module.declare_func_in_func(rt.call_closure, fb.func);
                     let call = fb.ins().call(call_ref, &[callee_v]);
                     let res = fb.inst_results(call)[0];
-                    fb.def_var(vars[*dst as usize], res);
+                    def_reg(&mut fb, *dst, res);
                 }
                 MirInst::SemanticCheck {
                     dst,
@@ -1053,7 +1103,7 @@ fn compile_func<M: Module>(
                     let tgt = fb.use_var(vars[*target as usize]);
                     let call = fb.ins().call(fref, &[tgt, ptr, len]);
                     let res = fb.inst_results(call)[0];
-                    fb.def_var(vars[*dst as usize], res);
+                    def_reg(&mut fb, *dst, res);
                 }
                 MirInst::Assert { cond, message } => {
                     let (ptr, len) = emit_str_slice(module, &mut fb, ptr_ty, str_pool, message)?;
@@ -1088,6 +1138,10 @@ fn compile_func<M: Module>(
             }
             Terminator::Return { value } => {
                 let rv = fb.use_var(vars[*value as usize]);
+                if root_slot.is_some() {
+                    let pop_ref = module.declare_func_in_func(rt.gc_frame_pop, fb.func);
+                    fb.ins().call(pop_ref, &[]);
+                }
                 fb.ins().return_(&[rv]);
             }
         }

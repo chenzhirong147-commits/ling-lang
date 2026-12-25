@@ -273,24 +273,134 @@ fn fmt_type(ty: &TypeExpr) -> String {
     }
 }
 
-fn wrap_markdown_as_html(title: &str, md: &str) -> String {
-    let escaped = md
-        .replace('&', "&amp;")
+fn escape_html(s: &str) -> String {
+    s.replace('&', "&amp;")
         .replace('<', "&lt;")
-        .replace('>', "&gt;");
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn render_inline_md(s: &str) -> String {
+    let escaped = escape_html(s);
+    let mut out = String::with_capacity(escaped.len() + 16);
+    let mut in_code = false;
+    for ch in escaped.chars() {
+        if ch == '`' {
+            out.push_str(if in_code { "</code>" } else { "<code>" });
+            in_code = !in_code;
+        } else {
+            out.push(ch);
+        }
+    }
+    if in_code {
+        out.push_str("</code>");
+    }
+    out
+}
+
+fn render_markdown_body(md: &str) -> String {
+    let mut html = String::new();
+    let mut in_code_block = false;
+    let mut in_table = false;
+    let mut table_header_done = false;
+
+    for line in md.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("```") {
+            if in_table {
+                html.push_str("</tbody></table>\n");
+                in_table = false;
+                table_header_done = false;
+            }
+            if in_code_block {
+                html.push_str("</code></pre>\n");
+            } else {
+                html.push_str("<pre><code>");
+            }
+            in_code_block = !in_code_block;
+            continue;
+        }
+        if in_code_block {
+            html.push_str(&escape_html(line));
+            html.push('\n');
+            continue;
+        }
+        if trimmed.starts_with('|') && trimmed.ends_with('|') && trimmed.len() >= 2 {
+            let cells: Vec<&str> = trimmed[1..trimmed.len() - 1].split('|').map(|c| c.trim()).collect();
+            let is_sep = cells.iter().all(|c| !c.is_empty() && c.chars().all(|ch| ch == '-' || ch == ':' || ch == ' '));
+            if is_sep {
+                continue;
+            }
+            if !in_table {
+                html.push_str("<table><thead><tr>");
+                for c in cells {
+                    html.push_str(&format!("<th>{}</th>", render_inline_md(c)));
+                }
+                html.push_str("</tr></thead><tbody>\n");
+                in_table = true;
+                table_header_done = true;
+            } else {
+                let _ = table_header_done;
+                html.push_str("<tr>");
+                for c in cells {
+                    html.push_str(&format!("<td>{}</td>", render_inline_md(c)));
+                }
+                html.push_str("</tr>\n");
+            }
+            continue;
+        } else if in_table {
+            html.push_str("</tbody></table>\n");
+            in_table = false;
+            table_header_done = false;
+        }
+
+        if let Some(rest) = trimmed.strip_prefix("### ") {
+            html.push_str(&format!("<h3>{}</h3>\n", render_inline_md(rest)));
+        } else if let Some(rest) = trimmed.strip_prefix("## ") {
+            html.push_str(&format!("<h2>{}</h2>\n", render_inline_md(rest)));
+        } else if let Some(rest) = trimmed.strip_prefix("# ") {
+            html.push_str(&format!("<h1>{}</h1>\n", render_inline_md(rest)));
+        } else if let Some(rest) = trimmed.strip_prefix("> ") {
+            html.push_str(&format!("<blockquote>{}</blockquote>\n", render_inline_md(rest)));
+        } else if trimmed == "---" {
+            html.push_str("<hr />\n");
+        } else if !trimmed.is_empty() {
+            html.push_str(&format!("<p>{}</p>\n", render_inline_md(trimmed)));
+        }
+    }
+    if in_code_block {
+        html.push_str("</code></pre>\n");
+    }
+    if in_table {
+        html.push_str("</tbody></table>\n");
+    }
+    html
+}
+
+fn wrap_markdown_as_html(title: &str, md: &str) -> String {
+    let safe_title = escape_html(title);
+    let body = render_markdown_body(md);
     format!(
         r#"<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
-<title>{title} - 灵语 API 文档</title>
+<title>{safe_title} - 灵语 API 文档</title>
 <style>
-  body {{ font-family: "Microsoft YaHei", "PingFang SC", system-ui, sans-serif; max-width: 960px; margin: 2rem auto; padding: 0 1.5rem; line-height: 1.7; color: #1f2937; background: #f9fafb; }}
-  pre {{ background: #ffffff; border: 1px solid #e5e7eb; border-radius: 10px; padding: 1.5rem; white-space: pre-wrap; font-family: "JetBrains Mono", Consolas, monospace; font-size: 14px; }}
+  body {{ font-family: "Microsoft YaHei", "PingFang SC", system-ui, sans-serif; max-width: 960px; margin: 2rem auto; padding: 0 1.5rem; line-height: 1.75; color: #1f2937; background: #f9fafb; }}
+  h1, h2, h3 {{ color: #111827; margin-top: 1.6rem; }}
+  h2 {{ border-bottom: 1px solid #e5e7eb; padding-bottom: 0.35rem; }}
+  pre {{ background: #111827; color: #f3f4f6; border-radius: 8px; padding: 1rem 1.25rem; overflow-x: auto; font-family: "JetBrains Mono", Consolas, monospace; font-size: 13.5px; }}
+  code {{ background: #e5e7eb; color: #111827; padding: 0.1rem 0.35rem; border-radius: 4px; font-family: "JetBrains Mono", Consolas, monospace; font-size: 0.92em; }}
+  pre code {{ background: transparent; color: inherit; padding: 0; }}
+  table {{ border-collapse: collapse; width: 100%; margin: 1rem 0; background: #ffffff; }}
+  th, td {{ border: 1px solid #e5e7eb; padding: 0.55rem 0.75rem; text-align: left; }}
+  th {{ background: #f3f4f6; font-weight: 600; }}
+  blockquote {{ border-left: 4px solid #6366f1; margin: 1rem 0; padding: 0.25rem 1rem; color: #4b5563; background: #eef2ff; border-radius: 0 6px 6px 0; }}
 </style>
 </head>
 <body>
-<pre>{escaped}</pre>
+{body}
 </body>
 </html>
 "#

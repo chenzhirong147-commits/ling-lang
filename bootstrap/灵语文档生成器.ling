@@ -220,13 +220,32 @@
     返回 拼接（行表，“\n”）
 ｝
 
+函数 转义HTML（文：文本）-》 文本 ｛
+    果 ＝ 替换（文，“&”，“&amp;”）
+    果 ＝ 替换（果，“<”，“&lt;”）
+    果 ＝ 替换（果，“>”，“&gt;”）
+    果 ＝ 替换（果，“\"”，“&quot;”）
+    返回 果
+｝
+
 函数 生成HTML文档（模块名：文本，源码：文本）-》 文本 ｛
     条目 ＝ 提取文档条目（源码）
     体 ＝ 【】
     遍历 项 在 条目 ｛
-        追加（体，“<section class=\"doc-card\"><h3><code>” ＋ 项。签名 ＋ “</code></h3><p>” ＋ 项。说明 ＋ “</p></section>”）
+        表 ＝ “”
+        若 长度（项。字段表）》 0 ｛
+            行列 ＝ 【】
+            遍历 域 在 项。字段表 ｛
+                说 ＝ 域。说明
+                若 说 ＝＝ “” ｛ 说 ＝ “—” ｝
+                追加（行列，“<tr><td><code>” ＋ 转义HTML（域。名称）＋ “</code></td><td><code>” ＋ 转义HTML（域。类型文）＋ “</code></td><td>” ＋ 转义HTML（说）＋ “</td></tr>”）
+            ｝
+            表 ＝ “<table><thead><tr><th>字段</th><th>类型</th><th>说明</th></tr></thead><tbody>” ＋ 拼接（行列，“”）＋ “</tbody></table>”
+        ｝
+        追加（体，“<section class=\"doc-card\"><h3><code>” ＋ 转义HTML（项。签名）＋ “</code></h3><p>” ＋ 转义HTML（项。说明）＋ “</p>” ＋ 表 ＋ “</section>”）
     ｝
-    返回 “<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><title>” ＋ 模块名 ＋ “ — 灵语文档</title></head><body><h1>” ＋ 模块名 ＋ “</h1>” ＋ 拼接（体，“\n”）＋ “</body></html>”
+    安全名 ＝ 转义HTML（模块名）
+    返回 “<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><title>” ＋ 安全名 ＋ “ — 灵语文档</title><style>body{font-family:system-ui,sans-serif;max-width:960px;margin:2rem auto;padding:0 1.5rem;line-height:1.7;color:#1f2937}table{border-collapse:collapse;width:100%;margin:.75rem 0}th,td{border:1px solid #e5e7eb;padding:.45rem .7rem;text-align:left}th{background:#f3f4f6}code{background:#f3f4f6;padding:.1rem .3rem;border-radius:4px}</style></head><body><h1>” ＋ 安全名 ＋ “</h1>” ＋ 拼接（体，“\n”）＋ “</body></html>”
 ｝
 
 # ============================================================

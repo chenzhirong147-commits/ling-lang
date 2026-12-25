@@ -163,6 +163,7 @@ pub enum MirInst {
     TryEnter,
     TryExit,
     TryTakeErr { dst: Reg },
+    TryHasErr { dst: Reg },
     Unary { dst: Reg, op: UnaryOp, src: Reg },
     Binary {
         dst: Reg,
@@ -820,13 +821,19 @@ impl<'a> FuncBuilder<'a> {
                         index: i,
                         value: v,
                     });
+                    self.emit_unwind_check();
                 }
                 Stmt::Throw { value, .. } => {
                     let v = self.lower_expr(value);
                     self.emit(MirInst::Throw { value: v });
-                    // 若处于 `尝试` 块内，立即中止当前 try 块并跳到异常检查/捕获块
+                    // 若处于 `尝试` 块内，立即中止当前 try 块并跳到异常检查/捕获块；
+                    // 否则立即提前返回以触发调用栈向上展开
                     if let Some(&check_bb) = self.try_stack.last() {
                         self.terminate(Terminator::Jump { target: check_bb });
+                    } else {
+                        let null_r = self.alloc_reg();
+                        self.emit(MirInst::ConstNull { dst: null_r });
+                        self.terminate(Terminator::Return { value: null_r });
                     }
                 }
                 Stmt::TryCatch {
@@ -1621,6 +1628,9 @@ impl<'a> FuncBuilder<'a> {
                         left: l,
                         right: r,
                     });
+                    if matches!(op, BinOp::Div | BinOp::Mod) {
+                        self.emit_unwind_check();
+                    }
                     dst
                 }
             },
@@ -1649,6 +1659,7 @@ impl<'a> FuncBuilder<'a> {
                     method: method.clone(),
                     args: arg_regs,
                 });
+                self.emit_unwind_check();
                 dst
             }
             ExprKind::Pipe {
@@ -1666,9 +1677,17 @@ impl<'a> FuncBuilder<'a> {
                 self.lower_call(callee, &all_args, false)
             }
             ExprKind::Env { key } => {
-                let val = std::env::var(key).unwrap_or_default();
+                let key_reg = self.alloc_reg();
+                self.emit(MirInst::ConstStr {
+                    dst: key_reg,
+                    value: key.clone(),
+                });
                 let dst = self.alloc_reg();
-                self.emit(MirInst::ConstStr { dst, value: val });
+                self.emit(MirInst::CallBuiltin {
+                    dst,
+                    name: "__env_get".into(),
+                    args: vec![key_reg],
+                });
                 dst
             }
             ExprKind::ParallelFor {
@@ -2067,7 +2086,42 @@ impl<'a> FuncBuilder<'a> {
                 args: pos_args,
             });
         }
+        if !matches!(
+            callee,
+            "__iter_item" | "__iter_key" | "__iter_val" | "__env_get" | "长度" | "转文本"
+        ) && !self.sema.enum_variants.contains_key(callee)
+        {
+            self.emit_unwind_check();
+        }
         dst
+    }
+
+    fn emit_unwind_check(&mut self) {
+        if self.terminated {
+            return;
+        }
+        let has_err = self.alloc_reg();
+        self.emit(MirInst::TryHasErr { dst: has_err });
+        let cont_bb = self.new_block();
+        if let Some(&check_bb) = self.try_stack.last() {
+            self.terminate(Terminator::Branch {
+                cond: has_err,
+                then_bb: check_bb,
+                else_bb: cont_bb,
+            });
+        } else {
+            let unwind_bb = self.new_block();
+            self.terminate(Terminator::Branch {
+                cond: has_err,
+                then_bb: unwind_bb,
+                else_bb: cont_bb,
+            });
+            self.switch_to(unwind_bb);
+            let null_r = self.alloc_reg();
+            self.emit(MirInst::ConstNull { dst: null_r });
+            self.terminate(Terminator::Return { value: null_r });
+        }
+        self.switch_to(cont_bb);
     }
 
     fn extract_adt_match_pattern(&self, pat: &Expr) -> Option<(String, Vec<String>)> {
@@ -2171,7 +2225,7 @@ impl<'a> FuncBuilder<'a> {
 
 impl fmt::Display for MirModule {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(f, "=== Ling-MIR v0.2 模块 ===")?;
+        writeln!(f, "=== Ling-MIR v2.2 模块 ===")?;
         writeln!(
             f,
             "元数据: {} 个模型, {} 个策略, {} 个结构, {} 个任务, {} 个工具, {} 个流程, {} 个测试\n",

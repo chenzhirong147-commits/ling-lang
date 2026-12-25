@@ -1,8 +1,8 @@
 {
   "name": "ling-lang",
   "displayName": "灵语 (Ling) AI 编程语言",
-  "description": "灵语 (.ling) v2.0 强类型中文原生 AI 与通用编程语言：默认全栈自举 LSP/DAP + 0%-Rust 不动点驱动 + Stage-7/ELF64/ARM64/WASM + 0%-Rust WASM游乐场",
-  "version": "2.0.0",
+  "description": "灵语 (.ling) v2.2 强类型中文原生 AI 与通用编程语言：默认全栈自举跨平台 LSP/DAP + 0%-Rust 不动点驱动 + Stage-7/ELF64/ARM64/WASM + 0%-Rust WASM游乐场",
+  "version": "2.2.0",
   "publisher": "ling-lang",
   "engines": { "vscode": "^1.75.0" },
   "categories": ["Programming Languages", "Debuggers", "Snippets", "Linters"],

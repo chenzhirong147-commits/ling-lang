@@ -87,11 +87,23 @@
     # 3. 隔离沙盒运行纯 .ling 解释器内置测试（若源码包含 测试 块；唯一路径 + 事后清理）
     单测好 ＝ 真
     若 包含（规范码，“测试 ”）｛
-        调动态库（“kernel32.dll”，“CreateDirectoryW”，“布尔”，【“dist”，0】，【“宽文本”，“指针”】）
+        若 加载动态库（“kernel32.dll”）！＝ 0 ｛
+            调动态库（“kernel32.dll”，“CreateDirectoryW”，“布尔”，【“dist”，0】，【“宽文本”，“指针”】）
+        ｝ 否则 ｛
+            标库 ＝ “libc.so.6”
+            若 加载动态库（“libSystem.B.dylib”）！＝ 0 ｛ 标库 ＝ “libSystem.B.dylib” ｝
+            调动态库（标库，“mkdir”，“整数”，【“dist”，493】，【“文本”，“整数”】）
+        ｝
         临路 ＝ “dist/evolve_sandbox_” ＋ 唯一标识（）＋ “.ling”
         写文件（临路，规范码）
         测报 ＝ 运行文件测试（临路）
-        调动态库（“kernel32.dll”，“DeleteFileW”，“布尔”，【临路】，【“宽文本”】）
+        若 加载动态库（“kernel32.dll”）！＝ 0 ｛
+            调动态库（“kernel32.dll”，“DeleteFileW”，“布尔”，【临路】，【“宽文本”】）
+        ｝ 否则 ｛
+            标库 ＝ “libc.so.6”
+            若 加载动态库（“libSystem.B.dylib”）！＝ 0 ｛ 标库 ＝ “libSystem.B.dylib” ｝
+            调动态库（标库，“unlink”，“整数”，【临路】，【“文本”】）
+        ｝
         若 ！测报。成功 ｛
             单测好 ＝ 假
             返回 进化候选结果 ｛

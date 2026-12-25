@@ -10,36 +10,68 @@ function resolveLingExecutable(configured) {
   if (process.platform === "win32" && process.env.LOCALAPPDATA) {
     const localBin = path.join(process.env.LOCALAPPDATA, "ling", "ling.exe");
     if (fs.existsSync(localBin)) return localBin;
+  } else {
+    const unixCandidates = [
+      path.join(os.homedir(), ".local", "bin", "ling"),
+      path.join(os.homedir(), ".local", "ling", "ling"),
+      "/usr/local/bin/ling",
+    ];
+    for (const cand of unixCandidates) {
+      if (fs.existsSync(cand)) return cand;
+    }
   }
   return configured || "ling";
 }
 
 class LingLspClient {
-  constructor(execPath, diagCollection, useSelfhostLsp = true) {
+  constructor(execPath, diagCollection, useSelfhostLsp = true, outputChannel = null) {
     this.execPath = execPath;
     this.diagCollection = diagCollection;
     this.useSelfhostLsp = Boolean(useSelfhostLsp);
+    this.outputChannel = outputChannel;
     this.proc = null;
     this.nextId = 1;
     this.pending = new Map();
     this.buf = Buffer.alloc(0);
     this.ready = false;
+    this.stopped = false;
+    this.restartCount = 0;
   }
 
   start() {
+    this.stopped = false;
     try {
       const lspArgs = this.useSelfhostLsp ? ["--selfhost", "lsp"] : ["--rust", "lsp"];
       this.proc = spawn(this.execPath, lspArgs, { stdio: ["pipe", "pipe", "pipe"] });
-    } catch {
+    } catch (err) {
+      if (this.outputChannel) this.outputChannel.appendLine(`[ling-lsp] 启动失败: ${err}`);
       return;
     }
-    this.proc.on("error", () => {
+    this.proc.on("error", (err) => {
       this.ready = false;
+      if (this.outputChannel) this.outputChannel.appendLine(`[ling-lsp] 进程错误: ${err}`);
+    });
+    this.proc.stderr.on("data", (chunk) => {
+      if (this.outputChannel) this.outputChannel.append(chunk.toString("utf8"));
+    });
+    this.proc.on("exit", (code) => {
+      this.ready = false;
+      this.proc = null;
+      if (!this.stopped && this.restartCount < 3) {
+        this.restartCount += 1;
+        if (this.outputChannel) {
+          this.outputChannel.appendLine(`[ling-lsp] 意外退出 (code=${code})，正在第 ${this.restartCount} 次自动重启...`);
+        }
+        setTimeout(() => {
+          if (!this.stopped) this.start();
+        }, 500 * this.restartCount);
+      }
     });
     this.proc.stdout.on("data", (chunk) => this._onData(chunk));
     this.request("initialize", { processId: process.pid, rootUri: null, capabilities: {} })
       .then(() => {
         this.ready = true;
+        this.restartCount = 0;
         this.notify("initialized", {});
         for (const doc of vscode.workspace.textDocuments) {
           if (doc.languageId === "ling") this.didOpen(doc);
@@ -49,6 +81,7 @@ class LingLspClient {
   }
 
   stop() {
+    this.stopped = true;
     if (this.proc) {
       try {
         this.proc.kill();
@@ -149,6 +182,19 @@ class LingLspClient {
       textDocument: { uri: doc.uri.toString(), version: doc.version },
       contentChanges: [{ text: doc.getText() }],
     });
+  }
+
+  didSave(doc) {
+    this.notify("textDocument/didSave", {
+      textDocument: { uri: doc.uri.toString() },
+    });
+  }
+
+  didClose(doc) {
+    this.notify("textDocument/didClose", {
+      textDocument: { uri: doc.uri.toString() },
+    });
+    this.diagCollection.delete(doc.uri);
   }
 }
 
@@ -306,10 +352,33 @@ function activate(context) {
   const useSelfhostLsp = cfg.get("useSelfhostLsp", true) !== false;
   const useSelfhostDap = cfg.get("useSelfhostDap", true) !== false;
   const diags = vscode.languages.createDiagnosticCollection("ling");
-  context.subscriptions.push(diags);
+  const outChan = vscode.window.createOutputChannel("Ling Language Server");
+  context.subscriptions.push(diags, outChan);
 
-  client = new LingLspClient(execPath, diags, useSelfhostLsp);
+  client = new LingLspClient(execPath, diags, useSelfhostLsp, outChan);
   client.start();
+
+  const toDocSymbol = (s) => {
+    const r = new vscode.Range(
+      s.range.start.line,
+      s.range.start.character,
+      s.range.end.line,
+      s.range.end.character
+    );
+    const sr = s.selectionRange
+      ? new vscode.Range(
+          s.selectionRange.start.line,
+          s.selectionRange.start.character,
+          s.selectionRange.end.line,
+          s.selectionRange.end.character
+        )
+      : r;
+    const ds = new vscode.DocumentSymbol(s.name || "", s.detail || "", s.kind || vscode.SymbolKind.Function, r, sr);
+    if (Array.isArray(s.children)) {
+      ds.children = s.children.map(toDocSymbol);
+    }
+    return ds;
+  };
 
   context.subscriptions.push(
     vscode.workspace.onDidOpenTextDocument((doc) => {
@@ -317,6 +386,21 @@ function activate(context) {
     }),
     vscode.workspace.onDidChangeTextDocument((ev) => {
       if (ev.document.languageId === "ling") client.didChange(ev.document);
+    }),
+    vscode.workspace.onDidSaveTextDocument((doc) => {
+      if (doc.languageId === "ling") client.didSave(doc);
+    }),
+    vscode.workspace.onDidCloseTextDocument((doc) => {
+      if (doc.languageId === "ling") client.didClose(doc);
+    }),
+    vscode.languages.registerDocumentSymbolProvider("ling", {
+      async provideDocumentSymbols(doc) {
+        const res = await client.request("textDocument/documentSymbol", {
+          textDocument: { uri: doc.uri.toString() },
+        });
+        if (!Array.isArray(res)) return [];
+        return res.map(toDocSymbol);
+      },
     }),
     vscode.languages.registerCompletionItemProvider(
       "ling",

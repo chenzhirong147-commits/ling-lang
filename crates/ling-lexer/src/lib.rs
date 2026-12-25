@@ -596,15 +596,33 @@ impl<'a> Lexer<'a> {
         if !is_float && (self.peek_char() == Some('秒') || self.peek_char() == Some('次')) {
             self.advance_char();
         }
+        let span = Span::new(start, self.pos);
         let kind = if is_float {
-            TokenKind::Float(text.parse::<f64>().unwrap_or(0.0))
+            match text.parse::<f64>() {
+                Ok(v) if v.is_finite() => TokenKind::Float(v),
+                _ => {
+                    self.diagnostics.push(Diagnostic::error(
+                        "E0003",
+                        format!("小数字面量 '{}' 超出 64 位浮点数范围", text),
+                        span,
+                    ));
+                    TokenKind::Float(0.0)
+                }
+            }
         } else {
-            TokenKind::Int(text.parse::<i64>().unwrap_or(0))
+            match text.parse::<i64>() {
+                Ok(v) => TokenKind::Int(v),
+                Err(_) => {
+                    self.diagnostics.push(Diagnostic::error(
+                        "E0003",
+                        format!("整数字面量 '{}' 超出 64 位有符号整数范围", text),
+                        span,
+                    ));
+                    TokenKind::Int(0)
+                }
+            }
         };
-        Token {
-            kind,
-            span: Span::new(start, self.pos),
-        }
+        Token { kind, span }
     }
 
     fn lex_ident_or_keyword(&mut self) -> Token {

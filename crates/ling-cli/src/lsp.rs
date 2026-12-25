@@ -44,7 +44,7 @@ pub fn run_lsp_server() {
                         },
                         "serverInfo": {
                             "name": "ling-lsp",
-                            "version": "0.7.0"
+                            "version": env!("CARGO_PKG_VERSION")
                         }
                     }
                 });
@@ -78,6 +78,17 @@ pub fn run_lsp_server() {
                     if let Some(text) = docs.get(uri) {
                         publish_diagnostics(&mut writer, uri, text);
                     }
+                }
+            }
+            "textDocument/didClose" => {
+                if let Some(uri) = msg["params"]["textDocument"]["uri"].as_str() {
+                    docs.remove(uri);
+                    let notif = json!({
+                        "jsonrpc": "2.0",
+                        "method": "textDocument/publishDiagnostics",
+                        "params": { "uri": uri, "diagnostics": [] }
+                    });
+                    write_lsp_message(&mut writer, &notif);
                 }
             }
             "textDocument/completion" => {

@@ -32,10 +32,11 @@ pub fn parse_str_with_imports(
     let canon = virtual_file_path
         .canonicalize()
         .unwrap_or_else(|_| virtual_file_path.to_path_buf());
-    visited.insert(canon);
+    visited.insert(canon.clone());
+    let mut active_stack = vec![canon];
 
     let prog = parse(source)?;
-    resolve_imports(prog, virtual_file_path, &mut visited)
+    resolve_imports(prog, virtual_file_path, &mut visited, &mut active_stack)
 }
 
 fn resolve_import_path(base_dir: &Path, raw_path: &str) -> PathBuf {
@@ -124,6 +125,7 @@ fn resolve_import_path(base_dir: &Path, raw_path: &str) -> PathBuf {
             for candidate in [
                 pkg_root.join(raw_path),
                 pkg_dir.join("lib.ling"),
+                pkg_dir.join("mod.ling"),
                 pkg_dir.join("main.ling"),
                 pkg_dir.join("入口.ling"),
                 pkg_dir.join(format!("{}.ling", raw_path)),
@@ -144,6 +146,7 @@ fn resolve_imports(
     program: Program,
     cur_file: &Path,
     visited: &mut HashSet<PathBuf>,
+    active_stack: &mut Vec<PathBuf>,
 ) -> Result<Program, Vec<Diagnostic>> {
     let base_dir = cur_file.parent().unwrap_or_else(|| Path::new("."));
     let mut imported_non_flows = Vec::new();
@@ -153,8 +156,19 @@ fn resolve_imports(
         if let TopDecl::Import(imp) = decl {
             let target = resolve_import_path(base_dir, &imp.path);
             let canon = target.canonicalize().unwrap_or_else(|_| target.clone());
+            // 防止带别名或无别名的循环引入引发栈溢出
+            if active_stack.contains(&canon) {
+                if imp.alias.is_some() {
+                    return Err(vec![Diagnostic::error(
+                        "E1097",
+                        format!("检测到循环命名空间引入 '{}'", imp.path),
+                        imp.span,
+                    )]);
+                }
+                continue;
+            }
             // 带别名的命名空间引入允许同一文件在不同别名下独立引入，无别名则防重复
-            if imp.alias.is_none() && !visited.insert(canon) {
+            if imp.alias.is_none() && !visited.insert(canon.clone()) {
                 continue;
             }
             let sub_src = std::fs::read_to_string(&target).map_err(|e| {
@@ -171,8 +185,11 @@ fn resolve_imports(
             })?;
             let sub_prog = parse(&sub_src)?;
             let mut sub_visited = visited.clone();
-            sub_visited.insert(target.canonicalize().unwrap_or_else(|_| target.clone()));
-            let mut resolved_sub = resolve_imports(sub_prog, &target, &mut sub_visited)?;
+            sub_visited.insert(canon.clone());
+            active_stack.push(canon);
+            let resolved_res = resolve_imports(sub_prog, &target, &mut sub_visited, active_stack);
+            active_stack.pop();
+            let mut resolved_sub = resolved_res?;
             if let Some(alias) = &imp.alias {
                 prefix_program_namespace(&mut resolved_sub, alias);
             } else {

@@ -12,7 +12,7 @@ use ling_ast::{BinOp, TypeExpr, UnaryOp};
 use ling_mir::{MirModule, ModelMeta, ParallelKind, StructMeta, TaskMeta, ToolMeta};
 use ling_sap::{parse_and_align, parse_partial, render_schema_hint, SapField, SapStruct, SapType};
 use serde_json::{json, Map, Value};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -395,6 +395,9 @@ struct RtContext {
     static_str_cache: HashMap<(usize, usize), i64>,
     free_slots: Vec<usize>,
     gc_scope_stack: Vec<usize>,
+    root_frames: Vec<(*const i64, usize)>,
+    gc_protected_below: usize,
+    gc_threshold: usize,
     gc_cycles: u64,
     gc_reclaimed: u64,
     gc_peak_slots: usize,
@@ -418,6 +421,9 @@ impl RtContext {
             static_str_cache: HashMap::new(),
             free_slots: Vec::new(),
             gc_scope_stack: Vec::new(),
+            root_frames: Vec::new(),
+            gc_protected_below: 1,
+            gc_threshold: 8192,
             gc_cycles: 0,
             gc_reclaimed: 0,
             gc_peak_slots: 1,
@@ -466,6 +472,15 @@ impl RtContext {
             if slot > 0 && slot < self.heap.len() {
                 self.heap[slot] = val;
                 return slot as i64;
+            }
+        }
+        if !self.root_frames.is_empty() && self.heap.len() >= self.gc_threshold {
+            self.gc_collect();
+            if let Some(slot) = self.free_slots.pop() {
+                if slot > 0 && slot < self.heap.len() {
+                    self.heap[slot] = val;
+                    return slot as i64;
+                }
             }
         }
         let id = self.heap.len() as i64;
@@ -552,17 +567,86 @@ impl RtContext {
 
     fn gc_collect(&mut self) -> HashMap<String, LingVal> {
         let mut reclaimed = 0usize;
-        // 清理末尾连续空槽（保留 0 号永久 Null 槽位）
-        while self.heap.len() > 1 {
-            let last_idx = self.heap.len() - 1;
-            if let Some(pos) = self.free_slots.iter().position(|&s| s == last_idx) {
-                self.free_slots.swap_remove(pos);
+
+        // 当存在已登记的调用帧根栈时，执行精确非移动 Mark-Sweep 回收
+        if !self.root_frames.is_empty() && self.heap.len() > 1 {
+            let heap_len = self.heap.len();
+            let mut marked = vec![false; heap_len];
+            let protected = self.gc_protected_below.min(heap_len).max(1);
+            for slot in &mut marked[..protected] {
+                *slot = true;
+            }
+
+            let mark_handle = |h: i64, marked: &mut [bool]| {
+                if h > 0 {
+                    let idx = h as usize;
+                    if idx < marked.len() {
+                        marked[idx] = true;
+                    }
+                }
+            };
+
+            for &(ptr, len) in &self.root_frames {
+                if !ptr.is_null() && len > 0 {
+                    let slice = unsafe { std::slice::from_raw_parts(ptr, len) };
+                    for &h in slice {
+                        mark_handle(h, &mut marked);
+                    }
+                }
+            }
+            for &(_, h) in &self.staged_args {
+                mark_handle(h, &mut marked);
+            }
+            for &h in &self.parallel_results {
+                mark_handle(h, &mut marked);
+            }
+
+            // 标记原先已在 free_slots 中的槽位避免重复计数
+            let mut already_free = vec![false; heap_len];
+            for &s in &self.free_slots {
+                if s < heap_len {
+                    already_free[s] = true;
+                }
+            }
+
+            // Sweep: 释放未标记的死槽位，压入 free_slots 复用
+            for idx in protected..heap_len {
+                if !marked[idx] && !already_free[idx] {
+                    self.heap[idx] = LingVal::Null;
+                    self.free_slots.push(idx);
+                    already_free[idx] = true;
+                    reclaimed += 1;
+                }
+            }
+
+            // 截断末尾连续空槽位
+            while self.heap.len() > protected && already_free[self.heap.len() - 1] {
                 self.heap.pop();
-                reclaimed += 1;
+            }
+            let new_len = self.heap.len();
+            self.free_slots.retain(|&s| s < new_len);
+
+            // 几何自适应水位：若可用空闲槽不足半数说明活跃集大，倍增阈值保证摊还 O(1)；否则保持紧致上限
+            let live_count = new_len.saturating_sub(1 + self.free_slots.len());
+            if self.free_slots.len() < new_len / 2 {
+                self.gc_threshold = (new_len * 2).max(8192);
             } else {
-                break;
+                self.gc_threshold = (live_count * 2).max(8192);
+            }
+        } else {
+            // 无帧根栈（纯 Rust 测试/外部调用场景）：清理末尾连续空槽
+            while self.heap.len() > 1 {
+                let last_idx = self.heap.len() - 1;
+                if let Some(pos) = self.free_slots.iter().position(|&s| s == last_idx) {
+                    self.free_slots.swap_remove(pos);
+                    self.heap.pop();
+                    reclaimed += 1;
+                } else {
+                    break;
+                }
             }
         }
+
         if self.heap.capacity() > 1024 && self.heap.capacity() > self.heap.len() * 2 {
             self.heap.shrink_to(self.heap.len().max(256));
         }
@@ -597,6 +681,7 @@ impl RtContext {
 
 thread_local! {
     static RT_CTX: RefCell<Option<RtContext>> = const { RefCell::new(None) };
+    static HAS_PENDING_ERROR: Cell<bool> = const { Cell::new(false) };
     static STREAM_SINK: RefCell<Option<Box<dyn FnMut(&str)>>> = RefCell::new(None);
     static REGEX_CACHE: RefCell<HashMap<String, regex::Regex>> = RefCell::new(HashMap::new());
 }
@@ -636,6 +721,7 @@ fn emit_stream_delta(delta: &str) -> bool {
 
 pub fn init_runtime(module: MirModule, config: RuntimeConfig) {
     load_dotenv_if_present();
+    HAS_PENDING_ERROR.with(|f| f.set(false));
     RT_CTX.with(|cell| {
         *cell.borrow_mut() = Some(RtContext::new(module, config));
     });
@@ -785,7 +871,11 @@ pub fn reset_heap_epoch() {
                 ctx.gc_reclaimed += reclaimed as u64;
             }
             ctx.staged_args.clear();
+            ctx.root_frames.clear();
+            ctx.gc_protected_below = 1;
+            ctx.gc_threshold = 8192;
             ctx.last_error = None;
+            HAS_PENDING_ERROR.with(|f| f.set(false));
         }
     });
 }
@@ -952,6 +1042,7 @@ fn record_runtime_error(msg: String) {
             if ctx.try_depth > 0 {
                 if ctx.last_error.is_none() {
                     ctx.last_error = Some(msg);
+                    HAS_PENDING_ERROR.with(|f| f.set(true));
                 }
             } else {
                 eprintln!("[运行时错误] {}", msg);
@@ -1170,6 +1261,7 @@ pub extern "C" fn ling_rt_index_set(target_h: i64, idx_h: i64, val_h: i64) {
 
 #[no_mangle]
 pub extern "C" fn ling_rt_try_enter() {
+    HAS_PENDING_ERROR.with(|f| f.set(false));
     RT_CTX.with(|cell| {
         if let Some(ctx) = cell.borrow_mut().as_mut() {
             ctx.try_depth += 1;
@@ -1189,6 +1281,7 @@ pub extern "C" fn ling_rt_try_exit() {
 
 #[no_mangle]
 pub extern "C" fn ling_rt_try_take_err() -> i64 {
+    HAS_PENDING_ERROR.with(|f| f.set(false));
     let err = RT_CTX.with(|cell| {
         cell.borrow_mut()
             .as_mut()
@@ -1198,6 +1291,36 @@ pub extern "C" fn ling_rt_try_take_err() -> i64 {
         Some(msg) => alloc_value(LingVal::str(msg)),
         None => 0,
     }
+}
+
+#[no_mangle]
+pub extern "C" fn ling_rt_has_err() -> i64 {
+    if HAS_PENDING_ERROR.with(|f| f.get()) {
+        HANDLE_TRUE
+    } else {
+        HANDLE_FALSE
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ling_rt_gc_frame_push(roots_ptr: *const i64, count: usize) {
+    RT_CTX.with(|cell| {
+        if let Some(ctx) = cell.borrow_mut().as_mut() {
+            if ctx.root_frames.is_empty() {
+                ctx.gc_protected_below = ctx.heap.len();
+            }
+            ctx.root_frames.push((roots_ptr, count));
+        }
+    });
+}
+
+#[no_mangle]
+pub extern "C" fn ling_rt_gc_frame_pop() {
+    RT_CTX.with(|cell| {
+        if let Some(ctx) = cell.borrow_mut().as_mut() {
+            ctx.root_frames.pop();
+        }
+    });
 }
 
 #[no_mangle]
@@ -3196,6 +3319,15 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
                     alloc_value(LingVal::Int(0))
                 }
             }
+        }
+        // ==================== 运行期环境变量读取 ====================
+        "__env_get" => {
+            let key = args
+                .first()
+                .map(|v| v.to_display_string())
+                .unwrap_or_default();
+            let val = std::env::var(&key).unwrap_or_default();
+            alloc_value(LingVal::str(val))
         }
         // ==================== v0.7 内存管理与垃圾回收观测 ====================
         "内存回收" => {

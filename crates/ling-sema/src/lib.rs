@@ -597,7 +597,7 @@ fn check_stmts(
                         *span,
                     ));
                 }
-                let ty = infer_expr(value, env, info, diags);
+                let ty = infer_expr_with_consts(value, env, const_names, info, diags);
                 env.insert(name.clone(), ty);
                 const_names.insert(name.clone());
             }
@@ -609,7 +609,7 @@ fn check_stmts(
                         *span,
                     ));
                 }
-                let ty = infer_expr(value, env, info, diags);
+                let ty = infer_expr_with_consts(value, env, const_names, info, diags);
                 env.insert(name.clone(), ty);
             }
             Stmt::FieldAssign {
@@ -618,8 +618,17 @@ fn check_stmts(
                 value,
                 span,
             } => {
-                let obj_ty = infer_expr(target, env, info, diags);
-                let val_ty = infer_expr(value, env, info, diags);
+                if let Some(root_name) = extract_root_ident(target) {
+                    if const_names.contains(root_name) {
+                        diags.push(Diagnostic::error(
+                            "E2031",
+                            format!("不能修改常量 '{}' 的字段 '{}'", root_name, field),
+                            *span,
+                        ));
+                    }
+                }
+                let obj_ty = infer_expr_with_consts(target, env, const_names, info, diags);
+                let val_ty = infer_expr_with_consts(value, env, const_names, info, diags);
                 let struct_name = match &obj_ty {
                     InferredTy::Struct(n) => Some(n.as_str()),
                     InferredTy::Optional(inner) => match inner.as_ref() {
@@ -1026,7 +1035,7 @@ fn check_stmts(
             }
             Stmt::Return { value, span } => {
                 let actual = match value {
-                    Some(v) => infer_expr(v, env, info, diags),
+                    Some(v) => infer_expr_with_consts(v, env, const_names, info, diags),
                     None => InferredTy::Void,
                 };
                 if !actual.is_compatible_with(expected_ret) {
@@ -1042,7 +1051,7 @@ fn check_stmts(
                 }
             }
             Stmt::Expr { expr, .. } => {
-                infer_expr(expr, env, info, diags);
+                infer_expr_with_consts(expr, env, const_names, info, diags);
             }
         }
     }
@@ -1110,9 +1119,30 @@ fn merge_branch_envs(
     }
 }
 
+fn extract_root_ident(expr: &Expr) -> Option<&str> {
+    match &expr.kind {
+        ExprKind::Ident(n) => Some(n.as_str()),
+        ExprKind::FieldAccess { object, .. }
+        | ExprKind::OptionalFieldAccess { object, .. } => extract_root_ident(object),
+        ExprKind::Index { target, .. } => extract_root_ident(target),
+        _ => None,
+    }
+}
+
 fn infer_expr(
     expr: &Expr,
     env: &HashMap<String, InferredTy>,
+    info: &SemaInfo,
+    diags: &mut Vec<Diagnostic>,
+) -> InferredTy {
+    let empty_consts = HashSet::new();
+    infer_expr_with_consts(expr, env, &empty_consts, info, diags)
+}
+
+fn infer_expr_with_consts(
+    expr: &Expr,
+    env: &HashMap<String, InferredTy>,
+    const_names: &HashSet<String>,
     info: &SemaInfo,
     diags: &mut Vec<Diagnostic>,
 ) -> InferredTy {
@@ -1347,16 +1377,22 @@ fn infer_expr(
             callee,
             args,
             is_tool,
-        } => infer_call(callee, args, *is_tool, expr.span, env, info, diags),
+        } => infer_call_with_consts(callee, args, *is_tool, expr.span, env, const_names, info, diags),
         ExprKind::MethodCall {
             object,
             method,
             args,
         } => {
-            let obj_ty = infer_expr(object, env, info, diags);
+            let obj_ty = infer_expr_with_consts(object, env, const_names, info, diags);
             let arg_types: Vec<(Option<&str>, InferredTy, Span)> = args
                 .iter()
-                .map(|a| (a.name.as_deref(), infer_expr(&a.value, env, info, diags), a.span))
+                .map(|a| {
+                    (
+                        a.name.as_deref(),
+                        infer_expr_with_consts(&a.value, env, const_names, info, diags),
+                        a.span,
+                    )
+                })
                 .collect();
             infer_method_call(&obj_ty, method, &arg_types, expr.span, info, diags)
         }
@@ -1470,9 +1506,11 @@ fn infer_expr(
                 }
             }
             let mut body_env = env.clone();
-            let mut body_consts = HashSet::new();
+            let mut body_consts = const_names.clone();
+            body_consts.remove(item);
             body_env.insert(item.clone(), k_ty);
             if let Some(vname) = val_item {
+                body_consts.remove(vname);
                 body_env.insert(vname.clone(), v_ty);
             }
             check_stmts(
@@ -1503,8 +1541,9 @@ fn infer_expr(
         }
         ExprKind::Lambda { params, body } => {
             let mut body_env = env.clone();
-            let mut body_consts = HashSet::new();
+            let mut body_consts = const_names.clone();
             for p in params {
+                body_consts.remove(p);
                 body_env.insert(p.clone(), InferredTy::Unknown);
             }
             check_stmts(
@@ -1530,9 +1569,30 @@ fn infer_call(
     info: &SemaInfo,
     diags: &mut Vec<Diagnostic>,
 ) -> InferredTy {
+    let empty_consts = HashSet::new();
+    infer_call_with_consts(callee, args, is_tool, span, env, &empty_consts, info, diags)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn infer_call_with_consts(
+    callee: &str,
+    args: &[CallArg],
+    is_tool: bool,
+    span: Span,
+    env: &HashMap<String, InferredTy>,
+    const_names: &HashSet<String>,
+    info: &SemaInfo,
+    diags: &mut Vec<Diagnostic>,
+) -> InferredTy {
     let arg_types: Vec<(Option<&str>, InferredTy, Span)> = args
         .iter()
-        .map(|a| (a.name.as_deref(), infer_expr(&a.value, env, info, diags), a.span))
+        .map(|a| {
+            (
+                a.name.as_deref(),
+                infer_expr_with_consts(&a.value, env, const_names, info, diags),
+                a.span,
+            )
+        })
         .collect();
 
     if is_tool || info.tools.contains_key(callee) {

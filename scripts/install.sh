@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# 灵语（Ling）v0.5 macOS / Linux 一键构建安装脚本
+# 灵语（Ling）v2.2 macOS / Linux 一键构建安装脚本
 INSTALL_DIR="${LING_INSTALL_DIR:-$HOME/.local/ling}"
 BIN_LINK_DIR="${LING_BIN_DIR:-$HOME/.local/bin}"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 echo "================================================"
-echo "  灵语（Ling）v0.5 macOS / Linux 安装程序"
+echo "  灵语（Ling）v2.2 macOS / Linux 安装程序"
 echo "================================================"
 
 if ! command -v cargo >/dev/null 2>&1; then
@@ -25,8 +25,8 @@ cp -f target/release/ling "$INSTALL_DIR/ling"
 cp -f target/release/libling_rt.a "$INSTALL_DIR/lib/libling_rt.a"
 cp -f target/release/libling_rt.a "$INSTALL_DIR/libling_rt.a"
 cp -f .env.example README.md LICENSE "$INSTALL_DIR/" 2>/dev/null || true
-rm -rf "$INSTALL_DIR/docs" "$INSTALL_DIR/examples" "$INSTALL_DIR/playground"
-cp -r docs examples playground "$INSTALL_DIR/"
+rm -rf "$INSTALL_DIR/docs" "$INSTALL_DIR/examples" "$INSTALL_DIR/playground" "$INSTALL_DIR/stdlib" "$INSTALL_DIR/bootstrap"
+cp -r docs examples playground stdlib bootstrap "$INSTALL_DIR/"
 ln -sf "$INSTALL_DIR/ling" "$BIN_LINK_DIR/ling"
 
 echo "[3/3] 安装完成！"

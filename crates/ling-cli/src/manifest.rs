@@ -121,7 +121,7 @@ impl LingManifest {
         let mut m = Self::default();
         let mut section = String::new();
         for line in raw.lines() {
-            let trimmed = line.split('#').next().unwrap_or("").trim();
+            let trimmed = strip_toml_comment(line).trim();
             if trimmed.is_empty() {
                 continue;
             }
@@ -224,6 +224,39 @@ watch = true
     }
 }
 
+fn strip_toml_comment(line: &str) -> &str {
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut escaped = false;
+    for (idx, ch) in line.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if in_double {
+            if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+            continue;
+        }
+        if in_single {
+            if ch == '\'' {
+                in_single = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_double = true,
+            '\'' => in_single = true,
+            '#' => return &line[..idx],
+            _ => {}
+        }
+    }
+    line
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -232,7 +265,7 @@ mod tests {
     fn test_parse_ling_toml() {
         let raw = r#"
 [project]
-name = "demo-ai"
+name = "demo-ai" # 行尾注释
 entry = "src/app.ling"
 default_flow = "分类入口"
 
@@ -245,6 +278,7 @@ watch = true
 [dependencies]
 数学扩展 = { path = "./vendor/math_ext" }
 远程工具 = { git = "https://github.com/example/ling-tools.git", rev = "v0.1.0" }
+带井号链接 = { url = "https://example.com/lib.ling#v2" } # 尾部注释
 "#;
         let m = LingManifest::parse(raw);
         assert_eq!(m.name, "demo-ai");
@@ -264,6 +298,10 @@ watch = true
                 url: "https://github.com/example/ling-tools.git".into(),
                 rev: Some("v0.1.0".into()),
             })
+        );
+        assert_eq!(
+            m.dependencies.get("带井号链接"),
+            Some(&DepSpec::Url("https://example.com/lib.ling#v2".into()))
         );
     }
 }

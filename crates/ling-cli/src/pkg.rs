@@ -293,20 +293,58 @@ fn install_one(project_dir: &Path, name: &str, spec: &DepSpec) -> Result<LockedP
                 cmd.arg("--branch").arg(r);
             }
             cmd.arg(url).arg(&staging_dir);
+            let mut cloned_ok = false;
+            let mut last_err = String::new();
             match cmd.output() {
                 Ok(output) if output.status.success() => {
-                    let _ = fs::remove_dir_all(staging_dir.join(".git"));
-                    Ok(match rev {
-                        Some(r) => format!("git:{}#{}", url, r),
-                        None => format!("git:{}", url),
-                    })
+                    cloned_ok = true;
                 }
-                Ok(output) => Err(format!(
-                    "拉取 Git 依赖 '{}' 失败:\n{}",
-                    url,
-                    String::from_utf8_lossy(&output.stderr)
-                )),
-                Err(e) => Err(format!("执行 git clone 失败（请确认已安装 git）: {}", e)),
+                Ok(output) => {
+                    last_err = String::from_utf8_lossy(&output.stderr).to_string();
+                }
+                Err(e) => {
+                    last_err = format!("执行 git clone 失败（请确认已安装 git）: {}", e);
+                }
+            }
+            // 若 rev 是 commit SHA（--branch 不支持直接检出 SHA），回退到完整 clone + git checkout <rev>
+            if !cloned_ok {
+                if let Some(r) = rev {
+                    let _ = fs::remove_dir_all(&staging_dir);
+                    let _ = fs::create_dir_all(&staging_dir);
+                    if let Ok(out) = Command::new("git")
+                        .arg("clone")
+                        .arg(url)
+                        .arg(&staging_dir)
+                        .output()
+                    {
+                        if out.status.success() {
+                            if let Ok(co) = Command::new("git")
+                                .arg("-C")
+                                .arg(&staging_dir)
+                                .arg("checkout")
+                                .arg(r)
+                                .output()
+                            {
+                                if co.status.success() {
+                                    cloned_ok = true;
+                                } else {
+                                    last_err = String::from_utf8_lossy(&co.stderr).to_string();
+                                }
+                            }
+                        } else {
+                            last_err = String::from_utf8_lossy(&out.stderr).to_string();
+                        }
+                    }
+                }
+            }
+            if cloned_ok {
+                let _ = fs::remove_dir_all(staging_dir.join(".git"));
+                Ok(match rev {
+                    Some(r) => format!("git:{}#{}", url, r),
+                    None => format!("git:{}", url),
+                })
+            } else {
+                Err(format!("拉取 Git 依赖 '{}' 失败:\n{}", url, last_err))
             }
         }
         DepSpec::Url(url) => {
