@@ -25,7 +25,21 @@ use std::process::{self, Command};
 use std::time::Instant;
 
 fn main() {
-    let args: Vec<String> = env::args().collect();
+    let raw_args: Vec<String> = env::args().collect();
+    let mut selfhost = env::var("LING_SELFHOST")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    let mut args: Vec<String> = Vec::with_capacity(raw_args.len());
+    if !raw_args.is_empty() {
+        args.push(raw_args[0].clone());
+    }
+    for a in raw_args.iter().skip(1) {
+        if a == "--selfhost" {
+            selfhost = true;
+        } else {
+            args.push(a.clone());
+        }
+    }
     if args.len() < 2 {
         print_usage();
         process::exit(1);
@@ -38,14 +52,32 @@ fn main() {
             return;
         }
         "-V" | "--version" | "version" => {
-            println!("ling 0.7.0 (灵语纯中文原生 AI 与通用编程语言 / Rust + Cranelift + 方法/泛型/ADT/并发 + GC + 包管理 + DAP/LSP + 7阶段自举)");
+            println!("ling 0.9.0 (灵语纯中文原生 AI 与通用编程语言 / 单轨不动点自举 + MIR寄存器分配 + --selfhost + Stage-7/ELF64/WASM + 原生网络/AI自进化)");
             return;
         }
         "lsp" => {
+            if selfhost {
+                match run_selfhost_ling_fn("bootstrap/灵语语言服务器.ling", "启动LSP标准输入输出服务", &[]) {
+                    Ok(_) => return,
+                    Err(e) => {
+                        eprintln!("启动纯 .ling 自举 LSP 失败: {}", e);
+                        process::exit(1);
+                    }
+                }
+            }
             lsp::run_lsp_server();
             return;
         }
         "debug" | "dap" => {
+            if selfhost {
+                match run_selfhost_ling_fn("bootstrap/灵语调试器.ling", "启动DAP标准输入输出服务", &[]) {
+                    Ok(_) => return,
+                    Err(e) => {
+                        eprintln!("启动纯 .ling 自举 DAP 失败: {}", e);
+                        process::exit(1);
+                    }
+                }
+            }
             dap::run_dap_server();
             return;
         }
@@ -154,6 +186,21 @@ fn main() {
 
     match cmd {
         "check" => {
+            if selfhost {
+                match run_selfhost_ling_fn("bootstrap/灵语类型检查器.ling", "检查文件", &[file_path.to_string()]) {
+                    Ok(out) => {
+                        println!("{}", out);
+                        if out.trim_start().starts_with("【自举类型检查失败】") {
+                            process::exit(1);
+                        }
+                        return;
+                    }
+                    Err(e) => {
+                        eprintln!("纯 .ling 自举类型检查失败: {}", e);
+                        process::exit(1);
+                    }
+                }
+            }
             let mir = compile_frontend_file(file_path);
             println!(
                 "检查通过！({} 个模型, {} 个结构, {} 个任务, {} 个工具, {} 个流程, {} 个测试)",
@@ -179,6 +226,18 @@ fn main() {
             println!("{}", serde_json::to_string_pretty(&ast).unwrap());
         }
         "dump-ir" => {
+            if selfhost {
+                match run_selfhost_ling_fn("bootstrap/灵语中间表示.ling", "生成文件MIR文本", &[file_path.to_string()]) {
+                    Ok(out) => {
+                        println!("{}", out);
+                        return;
+                    }
+                    Err(e) => {
+                        eprintln!("纯 .ling 自举 MIR 降级失败: {}", e);
+                        process::exit(1);
+                    }
+                }
+            }
             let mir = compile_frontend_file(file_path);
             println!("{}", mir);
         }
@@ -212,7 +271,15 @@ fn main() {
                 }
                 i += 1;
             }
-            let formatted = fmt::format_source(&source, style);
+            let formatted = if selfhost {
+                run_selfhost_ling_fn("bootstrap/灵语格式化器.ling", "格式化源码", &[source.clone()])
+                    .unwrap_or_else(|e| {
+                        eprintln!("纯 .ling 自举格式化失败: {}", e);
+                        process::exit(1);
+                    })
+            } else {
+                fmt::format_source(&source, style)
+            };
             if write_in_place {
                 fs::write(file_path, &formatted).unwrap_or_else(|e| {
                     eprintln!("写回文件 '{}' 失败: {}", file_path, e);
@@ -224,6 +291,59 @@ fn main() {
             }
         }
         "serve" => {
+            if selfhost {
+                let mut host = manifest_opt
+                    .as_ref()
+                    .map(|m| m.serve_host.clone())
+                    .unwrap_or_else(|| "127.0.0.1".to_string());
+                let mut port: u16 = manifest_opt.as_ref().map(|m| m.serve_port).unwrap_or(8080);
+                let mut entry = manifest_opt
+                    .as_ref()
+                    .and_then(|m| m.default_flow.clone())
+                    .unwrap_or_default();
+                let mut api_key = String::new();
+                let mut i = 0;
+                while i < rest.len() {
+                    match rest[i].as_str() {
+                        "--host" if i + 1 < rest.len() => {
+                            host = rest[i + 1].clone();
+                            i += 1;
+                        }
+                        "--port" | "-p" if i + 1 < rest.len() => {
+                            port = rest[i + 1].parse::<u16>().unwrap_or(8080);
+                            i += 1;
+                        }
+                        "--entry" | "-e" if i + 1 < rest.len() => {
+                            entry = rest[i + 1].clone();
+                            i += 1;
+                        }
+                        "--api-key" | "-k" if i + 1 < rest.len() => {
+                            api_key = rest[i + 1].clone();
+                            i += 1;
+                        }
+                        _ => {}
+                    }
+                    i += 1;
+                }
+                let src = fs::read_to_string(file_path).unwrap_or_else(|e| {
+                    eprintln!("无法读取文件 '{}': {}", file_path, e);
+                    process::exit(1);
+                });
+                match run_selfhost_ling_fn(
+                    "bootstrap/灵语服务与CLI.ling",
+                    "启动纯灵语HTTP服务CLI",
+                    &[src, entry, api_key, port.to_string(), host],
+                ) {
+                    Ok(out) => {
+                        println!("{}", out);
+                        return;
+                    }
+                    Err(e) => {
+                        eprintln!("纯 .ling 自举 HTTP 服务启动失败: {}", e);
+                        process::exit(1);
+                    }
+                }
+            }
             let mut host = manifest_opt
                 .as_ref()
                 .map(|m| m.serve_host.clone())
@@ -318,7 +438,21 @@ fn main() {
                     html = true;
                 }
             }
-            match doc_gen::generate_docs(Path::new(file_path), html) {
+            let doc_res = if selfhost {
+                let src = fs::read_to_string(file_path).map_err(|e| format!("无法读取文件: {}", e));
+                src.and_then(|s| {
+                    let mod_name = Path::new(file_path)
+                        .file_stem()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("模块")
+                        .to_string();
+                    let entry_fn = if html { "生成HTML文档" } else { "生成Markdown文档" };
+                    run_selfhost_ling_fn("bootstrap/灵语文档生成器.ling", entry_fn, &[mod_name, s])
+                })
+            } else {
+                doc_gen::generate_docs(Path::new(file_path), html)
+            };
+            match doc_res {
                 Ok(content) => {
                     if let Some(out) = out_file {
                         if let Some(parent) = out.parent() {
@@ -390,7 +524,6 @@ fn main() {
             }
         }
         "eval" => {
-            let mir = compile_frontend_file(file_path);
             let mut dataset = String::new();
             let mut entry: Option<String> = None;
             let mut mock = false;
@@ -416,6 +549,32 @@ fn main() {
                 eprintln!("错误：请通过 `--dataset <评测集.jsonl>` 指定数据集路径");
                 process::exit(1);
             }
+            if selfhost {
+                let src = fs::read_to_string(file_path).unwrap_or_else(|e| {
+                    eprintln!("无法读取文件 '{}': {}", file_path, e);
+                    process::exit(1);
+                });
+                let ds = fs::read_to_string(&dataset).unwrap_or_else(|e| {
+                    eprintln!("无法读取评测集 '{}': {}", dataset, e);
+                    process::exit(1);
+                });
+                let entry_name = entry.unwrap_or_else(|| detect_first_flow_name(&src));
+                match run_selfhost_ling_fn(
+                    "bootstrap/灵语评测与压测.ling",
+                    "运行数据集评测摘要",
+                    &[src, entry_name, ds],
+                ) {
+                    Ok(out) => {
+                        println!("{}", out);
+                        return;
+                    }
+                    Err(e) => {
+                        eprintln!("纯 .ling 自举评测失败: {}", e);
+                        process::exit(1);
+                    }
+                }
+            }
+            let mir = compile_frontend_file(file_path);
             let entry_name = entry.unwrap_or_else(|| {
                 mir.functions
                     .iter()
@@ -432,7 +591,6 @@ fn main() {
             }
         }
         "gen" => {
-            let mir = compile_frontend_file(file_path);
             let mut target = "python".to_string();
             let mut out_file: Option<PathBuf> = None;
             let mut i = 0;
@@ -450,12 +608,33 @@ fn main() {
                 }
                 i += 1;
             }
-            let code = match target.as_str() {
-                "python" | "py" => sdk_gen::generate_python(&mir),
-                "ts" | "typescript" => sdk_gen::generate_typescript(&mir),
-                other => {
-                    eprintln!("不支持的生成目标 '{}'（支持 python / ts）", other);
+            let code = if selfhost {
+                let src = fs::read_to_string(file_path).unwrap_or_else(|e| {
+                    eprintln!("无法读取文件 '{}': {}", file_path, e);
                     process::exit(1);
+                });
+                let entry_fn = match target.as_str() {
+                    "python" | "py" => "生成PythonSDK",
+                    "ts" | "typescript" => "生成TypeScriptSDK",
+                    other => {
+                        eprintln!("不支持的生成目标 '{}'（支持 python / ts）", other);
+                        process::exit(1);
+                    }
+                };
+                run_selfhost_ling_fn("bootstrap/灵语SDK生成器.ling", entry_fn, &[src])
+                    .unwrap_or_else(|e| {
+                        eprintln!("纯 .ling 自举 SDK 生成失败: {}", e);
+                        process::exit(1);
+                    })
+            } else {
+                let mir = compile_frontend_file(file_path);
+                match target.as_str() {
+                    "python" | "py" => sdk_gen::generate_python(&mir),
+                    "ts" | "typescript" => sdk_gen::generate_typescript(&mir),
+                    other => {
+                        eprintln!("不支持的生成目标 '{}'（支持 python / ts）", other);
+                        process::exit(1);
+                    }
                 }
             };
             if let Some(path) = out_file {
@@ -530,6 +709,47 @@ fn main() {
         "build" => {
             let started = Instant::now();
             let opts = parse_build_opts(file_path, rest);
+            let use_stage7 = selfhost
+                || opts.backend.eq_ignore_ascii_case("stage7")
+                || opts.backend.eq_ignore_ascii_case("stage7-mir")
+                || opts.backend.eq_ignore_ascii_case("stage7-ast");
+            if use_stage7 {
+                if let Some(parent) = opts.output.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        let _ = fs::create_dir_all(parent);
+                    }
+                }
+                let src = fs::read_to_string(file_path).unwrap_or_else(|e| {
+                    eprintln!("无法读取文件 '{}': {}", file_path, e);
+                    process::exit(1);
+                });
+                let out_str = opts.output.to_string_lossy().to_string();
+                let entry_arg = opts.entry.clone().unwrap_or_default();
+                let base_dir = Path::new(file_path)
+                    .parent()
+                    .and_then(|p| if p.as_os_str().is_empty() { None } else { p.to_str() })
+                    .unwrap_or(".")
+                    .to_string();
+                let (fn_name, call_args): (&str, Vec<String>) = if opts.backend.eq_ignore_ascii_case("stage7-ast") {
+                    ("生成Stage7可执行文件", vec![src, out_str.clone(), entry_arg])
+                } else {
+                    ("生成Stage7MIR可执行文件CLI", vec![src, out_str.clone(), entry_arg, base_dir])
+                };
+                let res = run_selfhost_ling_fn(
+                    "bootstrap/灵语Stage7全自举编译器.ling",
+                    fn_name,
+                    &call_args,
+                )
+                .unwrap_or_else(|e| {
+                    eprintln!("Stage-7 纯 .ling 原生编译失败: {}", e);
+                    process::exit(1);
+                });
+                println!("{} (耗时 {}ms)", res, started.elapsed().as_millis());
+                if res.contains("失败") {
+                    process::exit(1);
+                }
+                return;
+            }
             let mir = compile_frontend_file(file_path);
             let entry = opts.entry.unwrap_or_else(|| {
                 mir.functions
@@ -748,6 +968,7 @@ struct BuildOpts {
     emit_obj_only: bool,
     keep_obj: bool,
     gui: Option<bool>,
+    backend: String,
 }
 
 fn parse_build_opts(file_path: &str, rest: &[String]) -> BuildOpts {
@@ -767,6 +988,7 @@ fn parse_build_opts(file_path: &str, rest: &[String]) -> BuildOpts {
         emit_obj_only: false,
         keep_obj: false,
         gui: None,
+        backend: "cranelift".to_string(),
     };
     let mut i = 0;
     while i < rest.len() {
@@ -783,6 +1005,12 @@ fn parse_build_opts(file_path: &str, rest: &[String]) -> BuildOpts {
                     i += 1;
                 }
             }
+            "--backend" | "-b" => {
+                if i + 1 < rest.len() {
+                    opts.backend = rest[i + 1].clone();
+                    i += 1;
+                }
+            }
             "--emit-obj" => opts.emit_obj_only = true,
             "--keep-obj" => opts.keep_obj = true,
             "--gui" => opts.gui = Some(true),
@@ -792,6 +1020,80 @@ fn parse_build_opts(file_path: &str, rest: &[String]) -> BuildOpts {
         i += 1;
     }
     opts
+}
+
+fn resolve_bootstrap_script(rel: &str) -> Result<PathBuf, String> {
+    let direct = PathBuf::from(rel);
+    if direct.exists() {
+        return Ok(direct);
+    }
+    if let Ok(exe) = env::current_exe() {
+        let mut cur = exe.parent();
+        while let Some(dir) = cur {
+            let cand = dir.join(rel);
+            if cand.exists() {
+                return Ok(cand);
+            }
+            cur = dir.parent();
+        }
+    }
+    Err(format!("未找到纯 .ling 自举模块: {}", rel))
+}
+
+fn run_selfhost_ling_fn(script_rel: &str, entry: &str, str_args: &[String]) -> Result<String, String> {
+    let script_path = resolve_bootstrap_script(script_rel)?;
+    let (ast, source) = parse_file_with_imports(&script_path).map_err(|diags| {
+        let mut out = String::new();
+        for d in diags {
+            out.push_str(&d.render(&script_path.to_string_lossy(), &source_fallback(&script_path)));
+        }
+        out
+    })?;
+    let sema = check(&ast).map_err(|diags| {
+        let mut out = String::new();
+        for d in diags {
+            out.push_str(&d.render(&script_path.to_string_lossy(), &source));
+        }
+        out
+    })?;
+    let mir = lower(&ast, &sema);
+    let compiled = CompiledProgram::compile(&mir)?;
+    init_runtime(
+        mir,
+        RuntimeConfig {
+            mock_mode: false,
+            trace: false,
+            stream: false,
+            use_cache: false,
+        },
+    );
+    let arg_handles: Vec<i64> = str_args
+        .iter()
+        .map(|a| alloc_value(LingVal::Str(a.clone())))
+        .collect();
+    let ret_handle = compiled.call_native(entry, &arg_handles)?;
+    Ok(read_value(ret_handle).to_display_string())
+}
+
+fn source_fallback(path: &Path) -> String {
+    fs::read_to_string(path).unwrap_or_default()
+}
+
+fn detect_first_flow_name(src: &str) -> String {
+    for line in src.lines() {
+        let t = line.trim_start();
+        if let Some(rest) = t.strip_prefix("流程").or_else(|| t.strip_prefix("函数")) {
+            let name: String = rest
+                .trim_start()
+                .chars()
+                .take_while(|c| !matches!(c, '（' | '(' | '《' | '<' | ' ' | '\t'))
+                .collect();
+            if !name.is_empty() {
+                return name;
+            }
+        }
+    }
+    "主".to_string()
 }
 
 fn find_or_build_rt_staticlib() -> Result<PathBuf, String> {
@@ -1040,7 +1342,9 @@ fn detect_rust_sysroot() -> Result<PathBuf, String> {
 
 fn print_usage() {
     eprintln!(
-        "灵语（Ling）v0.7 原生 AI 与通用编程语言编译器 (Rust + Cranelift + 方法/泛型/ADT/并发 + GC + 包管理 + DAP/LSP + 7阶段自举)\n\n\
+        "灵语（Ling）v0.9 原生 AI 与通用编程语言编译器 (单轨不动点自举 + MIR寄存器分配 + --selfhost + Stage-7/ELF64/WASM + 原生网络/AI自进化)\n\n\
+         全局开关:\n\
+           --selfhost / LING_SELFHOST=1                  将 check/fmt/doc/gen/dump-ir/build/lsp/dap/serve 切换至纯 .ling 自举引擎\n\n\
          用法:\n\
            ling init [项目目录]                          创建灵语起步项目模板（含 ling.toml）\n\
            ling add <包名> <路径|Git|URL> [--rev 分支]   添加纯 .ling 依赖并写入 ling.toml / ling.lock\n\
@@ -1055,7 +1359,7 @@ fn print_usage() {
            ling gen <文件.ling> --target python|ts [-o]  生成强类型 Python / TS SDK\n\
            ling run [文件.ling] [选项]                   编译为原生机器码并 JIT 运行\n\
            ling serve [文件.ling] [-p 8080] [--watch] [--sessions-dir 目录]  启动 REST/OpenAI API 服务\n\
-           ling build [文件.ling] [-o 产物.exe]          AOT 编译并链接为独立原生可执行文件\n\
+           ling build [文件.ling] [--backend cranelift|stage7] [-o 产物.exe]  编译为独立原生可执行文件\n\
            ling test [文件.ling] [--mock] [--cache]      运行内置测试块\n\
            ling dump-ast / dump-ir / dump-clif <文件>    查看 AST / MIR / Cranelift IR\n\
            ling --version                                查看版本号"

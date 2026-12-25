@@ -138,7 +138,10 @@ pub fn locate_line(source: &str, offset: usize) -> (usize, usize, &str, usize) {
         .map(|rel| line_start + rel)
         .unwrap_or(source.len());
     let line_text = source[line_start..line_end].trim_end_matches('\r');
-    let byte_col = clamped.saturating_sub(line_start).min(line_text.len());
+    let mut byte_col = clamped.saturating_sub(line_start).min(line_text.len());
+    while byte_col > 0 && !line_text.is_char_boundary(byte_col) {
+        byte_col -= 1;
+    }
     let col_no = line_text[..byte_col].chars().count() + 1;
     (line_no, col_no, line_text, byte_col)
 }

@@ -54,7 +54,7 @@ pub extern "C" fn ling_wasm_result_len() -> usize {
 
 #[no_mangle]
 pub extern "C" fn ling_wasm_version() -> usize {
-    set_result_str("0.7.0".to_string())
+    set_result_str("0.9.0".to_string())
 }
 
 unsafe fn read_utf8<'a>(ptr: *const u8, len: usize) -> &'a str {
@@ -73,6 +73,21 @@ pub extern "C" fn ling_wasm_check(ptr: *const u8, len: usize) -> i32 {
     let ok = out["ok"].as_bool().unwrap_or(false);
     set_result_str(out.to_string());
     if ok { 1 } else { 0 }
+}
+
+/// 导出中文 MIR 中间表示文本（供 Playground 中文 MIR 标签页直调）
+#[no_mangle]
+pub extern "C" fn ling_wasm_dump_ir(ptr: *const u8, len: usize) -> i32 {
+    let source = unsafe { read_utf8(ptr, len) };
+    let out = check_source_json(source);
+    if out["ok"].as_bool().unwrap_or(false) {
+        let mir_text = out["mir"].as_str().unwrap_or("").to_string();
+        set_result_str(mir_text);
+        1
+    } else {
+        set_result_str("【MIR 导出失败】请先修复源码语法或语义错误。".to_string());
+        0
+    }
 }
 
 /// 真实运行纯中文格式化引擎
@@ -337,7 +352,9 @@ mod tests {
         assert_eq!(sap["ok"], true);
         assert_eq!(sap["value"]["分类"], "退款");
         assert_eq!(sap["value"]["情绪分"], 5);
-        assert_eq!(ling_wasm_version(), "0.7.0".len());
+        assert_eq!(ling_wasm_version(), "0.9.0".len());
+        let ver_str = unsafe { read_utf8(ling_wasm_result_ptr(), ling_wasm_result_len()) };
+        assert_eq!(ver_str, "0.9.0");
         let with_impl = "结构 盒 ｛ 值：整数 ｝\n实现 盒 ｛ 函数 取（自身）-》 整数 ｛ 返回 自身。值 ｝ ｝\n流程 主（）-》 整数 ｛ 返回 1 ｝\n";
         let impl_res = check_source_json(with_impl);
         assert_eq!(impl_res["ok"], true);

@@ -15,9 +15,10 @@ function resolveLingExecutable(configured) {
 }
 
 class LingLspClient {
-  constructor(execPath, diagCollection) {
+  constructor(execPath, diagCollection, useSelfhostLsp = false) {
     this.execPath = execPath;
     this.diagCollection = diagCollection;
+    this.useSelfhostLsp = Boolean(useSelfhostLsp);
     this.proc = null;
     this.nextId = 1;
     this.pending = new Map();
@@ -27,7 +28,8 @@ class LingLspClient {
 
   start() {
     try {
-      this.proc = spawn(this.execPath, ["lsp"], { stdio: ["pipe", "pipe", "pipe"] });
+      const lspArgs = this.useSelfhostLsp ? ["--selfhost", "lsp"] : ["lsp"];
+      this.proc = spawn(this.execPath, lspArgs, { stdio: ["pipe", "pipe", "pipe"] });
     } catch {
       return;
     }
@@ -301,10 +303,12 @@ async function runLingSimpleCommand(execPath, subcmd, extraArgs = []) {
 function activate(context) {
   const cfg = vscode.workspace.getConfiguration("ling");
   const execPath = resolveLingExecutable(cfg.get("executablePath"));
+  const useSelfhostLsp = Boolean(cfg.get("useSelfhostLsp"));
+  const useSelfhostDap = Boolean(cfg.get("useSelfhostDap"));
   const diags = vscode.languages.createDiagnosticCollection("ling");
   context.subscriptions.push(diags);
 
-  client = new LingLspClient(execPath, diags);
+  client = new LingLspClient(execPath, diags, useSelfhostLsp);
   client.start();
 
   context.subscriptions.push(
@@ -414,7 +418,8 @@ function activate(context) {
     ),
     vscode.debug.registerDebugAdapterDescriptorFactory("ling", {
       createDebugAdapterDescriptor() {
-        return new vscode.DebugAdapterExecutable(execPath, ["debug"]);
+        const dapArgs = useSelfhostDap ? ["--selfhost", "debug"] : ["debug"];
+        return new vscode.DebugAdapterExecutable(execPath, dapArgs);
       },
     }),
     vscode.languages.registerDocumentFormattingEditProvider("ling", {

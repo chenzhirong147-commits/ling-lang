@@ -280,7 +280,7 @@ checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
 name = "ling-ast"
-version = "0.7.0"
+version = "0.9.0"
 dependencies = [
  "ling-span",
  "serde",
@@ -288,7 +288,7 @@ dependencies = [
 
 [[package]]
 name = "ling-cli"
-version = "0.7.0"
+version = "0.9.0"
 dependencies = [
  "ling-ast",
  "ling-codegen-cranelift",
@@ -305,7 +305,7 @@ dependencies = [
 
 [[package]]
 name = "ling-codegen-cranelift"
-version = "0.7.0"
+version = "0.9.0"
 dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
@@ -320,14 +320,14 @@ dependencies = [
 
 [[package]]
 name = "ling-lexer"
-version = "0.7.0"
+version = "0.9.0"
 dependencies = [
  "ling-span",
 ]
 
 [[package]]
 name = "ling-mir"
-version = "0.7.0"
+version = "0.9.0"
 dependencies = [
  "ling-ast",
  "ling-sema",
@@ -337,7 +337,7 @@ dependencies = [
 
 [[package]]
 name = "ling-parser"
-version = "0.7.0"
+version = "0.9.0"
 dependencies = [
  "ling-ast",
  "ling-lexer",
@@ -346,7 +346,7 @@ dependencies = [
 
 [[package]]
 name = "ling-rt"
-version = "0.7.0"
+version = "0.9.0"
 dependencies = [
  "ling-ast",
  "ling-mir",
@@ -358,7 +358,7 @@ dependencies = [
 
 [[package]]
 name = "ling-sap"
-version = "0.7.0"
+version = "0.9.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -366,7 +366,7 @@ dependencies = [
 
 [[package]]
 name = "ling-sema"
-version = "0.7.0"
+version = "0.9.0"
 dependencies = [
  "ling-ast",
  "ling-span",
@@ -374,14 +374,14 @@ dependencies = [
 
 [[package]]
 name = "ling-span"
-version = "0.7.0"
+version = "0.9.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "ling-wasm"
-version = "0.7.0"
+version = "0.9.0"
 dependencies = [
  "ling-ast",
  "ling-lexer",

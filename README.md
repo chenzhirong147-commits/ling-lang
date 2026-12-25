@@ -1,70 +1,64 @@
-# 灵语（Ling）v0.8
+# 灵语（Ling）v0.9
 
-> **专为中文开发者设计的纯中文强类型原生 AI 与通用编程语言（已完成 Stage-7 v2 全能力原生编译与 `Stage-A → Stage-B == Stage-C` 逐字节不动点自举，全栈编译器 / MIR / 10 大标准库 / 工程工具链 100% 纯 `.ling` 重写落地！）**  
-> 彻底纯中文语法（39 个精简中文关键字 + 104 个纯中文内置原语 + 10 大纯 `.ling` 自举标准库 + 零键盘切换）+ 结构体/枚举方法（`实现` + `自身`）+ 泛型与代数枚举解构匹配（`结果《值，错》`）+ 原生多线程任务与安全通道（`启动任务`/`创建通道`）+ 作用域零泄漏 GC 与包管理器 + DAP/LSP/HTTP 服务/文档/SDK/评测压测 + **7 阶段全能力纯 `.ling` 自举编译器（含 72KB 0%-Rust `Stage-B == Stage-C` 不动点 Windows x64 原生编译器）**。
+> **专为中文开发者设计的纯中文强类型原生 AI 与通用编程语言（已完成 v2 五阶段全栈自进化收敛：统一纯 `.ling` AST + MIR 单中端与线性扫描寄存器分配 + 安全原生 GC/无SEH异常/Win32并发 + 单轨三阶段不动点原生驱动 + Linux ELF64 & WebAssembly 1.0 原生后端 + `--selfhost` 全工具链接管 + 纯 `.ling` WinSock2/WinHTTP 原生网络/AI 自进化引擎！）**  
+> 彻底纯中文语法（39 个精简中文关键字 + 107 个纯中文内置原语 + 13 大纯 `.ling` 自举标准库 + 零键盘切换）+ 结构体/枚举方法（`实现` + `自身`）+ 泛型单态化与代数枚举解构匹配 + 原生多线程任务与安全通道 + 作用域 Arena/安全 GC + 包管理器 + 真步进 DAP/标准 JSON LSP + 跨平台 PE32+/ELF64/WASM 原生后端。
 >
-> 📖 **完整学习文档**：[《灵语语法手册与学习指南》](docs/语法手册.md) · [真 WASM 在线编译器 Playground](playground/index.html)
+> 📖 **完整学习文档**：[《灵语语法手册与学习指南》](docs/语法手册.md) · [真 WASM v0.9 在线编译器 Playground](playground/index.html)
 
-## 核心进化与全栈纯 `.ling` 重写总览（v0.8）
+## 核心自进化总览（v0.9）
 
-### 1. Stage-7 v2 全能力原生编译器 & 真·三阶段字节级不动点自举（`bootstrap/`）
-- **0%-Rust / 0%-Cranelift / 0%-链接器全能力原生 PE32+ 后端**（[灵语Stage7全自举编译器.ling](bootstrap/灵语Stage7全自举编译器.ling)）：
-  - **IEEE-754 64 位原生浮点（`小数`）**：SSE2 `addsd`/`subsd`/`mulsd`/`divsd`/`ucomisd`/`cvtsi2sd`/`cvttsd2si`、负号翻转与 `sprintf` 格式化。
-  - **原生动态堆文本**：自动内嵌纯 `.ling` 运行时，支持 `文本 ＋ 文本`、`文本 ＝＝/！＝ 文本`、`文本切片`、`文本包含`、`转文本`/`整转文`/`浮点转文` 与 `.rdata` 去重常量池。
-  - **原生开放寻址哈希映射（`映射《》`）**：FNV-1a 哈希、线性探测、2 倍自动扩容重哈希，`映射 ｛ 键：值 ｝`、`图【键】`读写、`长度`、`映射含键`、`映射删键`。
-  - **一等环境捕获闭包**：自由变量自动分析、堆环境对象 `[code_ptr, env_ptr]`、高阶传递、嵌套闭包与闭包内状态修改。
-  - **动态扩容列表与完整控制流**：`[len, cap, data_ptr]` + `追加` 自动 `realloc`、`遍历 项 在 列表`、`匹配`、堆结构体与 18 路 Win32/CRT PE32+ IAT 原生 FFI。
-- **Ken Thompson 三阶段字节级不动点自举闭环**（[灵语自举内核.ling](bootstrap/灵语自举内核.ling)）：
-  - **Stage-A**：宿主构建 `dist/ling_stage7_compiler.exe`（0% Rust / 0% Cranelift）。
-  - **Stage-B**：`dist/ling_stage7_compiler.exe` 脱壳编译自身 66KB / 57 个函数源码 → `dist/ling_stageB_compiler.exe`（72,704 字节）。
-  - **Stage-C**：`dist/ling_stageB_compiler.exe` 再次脱壳编译自身源码 → `dist/ling_stageC_compiler.exe`（72,704 字节）。
-  - **逐字节不动点证明**：`SHA256(Stage-B) == SHA256(Stage-C)` 100% 逐字节完全一致，并已集成至 `ling test bootstrap/灵语Stage7全自举编译器.ling` 自动化验收（`S7-4`）。
+### 1. 前端收敛与真·深度工程工具链（`bootstrap/`，共 22 个纯 `.ling` 模块）
+- **唯一公共纯 `.ling` 前端**（[灵语AST解析器.ling](bootstrap/灵语AST解析器.ling)）：彻底断开对解释器与虚拟机的耦合，统一输出含起止行列元数据的 AST 节点池，供类型检查器、格式化器、解释器、字节码 VM、MIR、LSP、DAP 共享。
+- **107 内置原语全对齐与全仓自举检查**（[灵语类型检查器.ling](bootstrap/灵语类型检查器.ling)）：全仓库 `bootstrap/`、`stdlib/`、`examples/` 100% 0 错误自检通过。
+- **Stage-5 字节码虚拟机同步 v0.8/v0.9**（[灵语字节码虚拟机.ling](bootstrap/灵语字节码虚拟机.ling)）：新增 ADT、方法、并发通道与内存回收字节码指令，直接跑通 `examples/18`。
+- **真执行步 DAP 与标准 JSON LSP**（[灵语调试器.ling](bootstrap/灵语调试器.ling)、[灵语语言服务器.ling](bootstrap/灵语语言服务器.ling)）：废除字符串模拟，挂钩解释器真实执行步游标（非重放、循环/递归多帧调用栈、跨帧变量求值）；LSP 产出标准 JSON 诊断与作用域感知定义跳转，均已配备 `kernel32.dll` stdio `Content-Length` JSON-RPC 真实主循环。
 
-### 2. 纯 `.ling` 自举编译器全栈与 MIR 优化器（`bootstrap/`，共 17 个纯 `.ling` 模块）
-- **Stage-1 ~ Stage-5 同步 v0.7/v0.8 全特性**：纯 `.ling` 词法器、语法器、并发隔离格式化器、并发隔离类型检查器、支持方法/泛型/ADT 解构/并发通道/GC 的元自举解释器（直接跑通 `examples/18`）、32+ 中文字节码虚拟机与 Stage-6 原生 JIT/PE32+/`.lingc`。
-- **纯 `.ling` 三地址 CFG MIR 与优化器**（[灵语中间表示.ling](bootstrap/灵语中间表示.ling)）：替代 `ling-mir`，实现基本块划分、常量折叠/传播、代数化简、不可达代码裁剪、死临时变量消除（DCE）与中文 MIR 打印。
-- **全套开发者工程工具链 100% 纯 `.ling` 重写**：
-  - [灵语文档生成器.ling](bootstrap/灵语文档生成器.ling)（替代 `doc_gen.rs`：提取 `###` 注释生成 Markdown & HTML 文档）
-  - [灵语SDK生成器.ling](bootstrap/灵语SDK生成器.ling)（替代 `sdk_gen.rs`：生成强类型 Python Pydantic v2 & TypeScript Zod SDK）
-  - [灵语包管理器.ling](bootstrap/灵语包管理器.ling)（替代 `manifest.rs` + `pkg.rs`：`ling.toml`/`ling.lock` 往返、128 位 FNV-1a 校验和、路径穿越防御）
-  - [灵语评测与压测.ling](bootstrap/灵语评测与压测.ling)（替代 `eval.rs` + `bench.rs`：JSONL 批量打分评测 + FFI `QueryPerformanceCounter` 亚微秒 P50/P95/P99 压测）
-  - [灵语语言服务器.ling](bootstrap/灵语语言服务器.ling)（替代 `lsp.rs`：JSON-RPC 2.0 诊断、补全、定义、引用、词元级安全重命名、格式化与 E0010 一键 Quick-Fix）
-  - [灵语调试器.ling](bootstrap/灵语调试器.ling)（替代 `dap.rs`：DAP 断点暂停、单步步过、调用栈、局部变量面板与即时表达式求值）
-  - [灵语服务与CLI.ling](bootstrap/灵语服务与CLI.ling)（替代 `serve.rs` + `repl.rs` + `main.rs`：HTTP/1.1 & OpenAI `/v1/chat/completions` 路由、Bearer 鉴权与缓存、REPL 会话状态机、统一自举 CLI 调度器）
+### 2. 统一 MIR 单中端 + 线性扫描寄存器分配 + 安全原生运行时 v3
+- **零解释器依赖 MIR 与 4 遍优化**（[灵语中间表示.ling](bootstrap/灵语中间表示.ling) + [灵语机器码基元.ling](bootstrap/灵语机器码基元.ling)）：
+  - 统一降级多文件 `引入`、`实现` 方法脱糖、ADT 构造与解构、泛型单态化、`?.`/`??` 空安全、无 SEH 线程局部错误槽异常展开与原生并发原语。
+  - 4 遍优化：跨块常量/复制传播、CSE + 多轮 DCE、小叶子函数内联、含循环回边扩展的 **Linear Scan 物理寄存器分配**（Win64 callee-saved `r12`..`r15`/`rsi`/`rdi`）。
+- **Stage-7 v3 原生 PE32+ 后端与安全运行时**（[灵语Stage7全自举编译器.ling](bootstrap/灵语Stage7全自举编译器.ling)）：
+  - 27 路 Win32/CRT PE32+ IAT 原生导出 + **作用域 Arena 默认回收 + `alloc_set` 地址表校验安全 GC**（30,000 轮循环压测活跃对象回落零崩溃）+ **无 SEH TLS 异常槽**（零 `longjmp` SEH 崩溃）+ **Win32 原生多线程与安全通道**。
 
-### 3. 10 大纯 `.ling` 自举标准库（`stdlib/`）
-- 原有 6 大库：`标准/数学库`、`标准/集合库`、`标准/文本库`、`标准/系统库`、`标准/数据表`、`标准/窗口库`（Win32 FFI 原生桌面窗口）。
-- 新增 4 大核心运行时纯 `.ling` 重写库：
-  - [标准/结构解析](stdlib/结构解析.ling)（替代 `ling-sap`：剥离 `<think>`、代码围栏与中文破损 JSON 5 级自愈、纯 `.ling` JSON 解析器、流式部分解析与 Schema 对齐）
-  - [标准/知识库](stdlib/知识库.ling)（替代 `ling-rt/src/rag.rs`：滑动分块、128 维中文单字+二元组 L2 归一化向量、余弦相似度与 Top-K 标签过滤检索）
-  - [标准/关系数据库](stdlib/关系数据库.ling)（替代 `ling-rt/src/db.rs`：完整纯 `.ling` SQL 引擎，支持 `CREATE/DROP/INSERT(?)/SELECT(WHERE/LIKE/ORDER BY/LIMIT/COUNT/SUM/AVG/MAX/MIN)/UPDATE/DELETE` 与持久化）
-  - [标准/模型协议](stdlib/模型协议.ling)（替代 `ling-rt/src/mcp.rs`：MCP JSON-RPC 2.0 `Content-Length` 编解码、客户端请求构造与本地工具服务端路由）
+### 3. 单轨三阶段不动点原生驱动 & `--selfhost` 主入口接管
+- **0%-Rust 单轨原生主驱动**（[灵语脱壳主驱动.ling](bootstrap/灵语脱壳主驱动.ling)）：内置 `version`/`check`/`fmt`/`dump-ir`/`build`，已验证 `Stage-1 → Stage-2 == Stage-3` 逐字节不动点（`SHA256(ling_native_s2.exe) == SHA256(ling_native_s3.exe)`），同时保留 72KB `Stage-B == Stage-C` 快速回归不动点。
+- **主 CLI 与 VS Code 一键切换自举**：
+  - `ling --selfhost check|fmt|doc|gen|dump-ir|eval|build|lsp|dap|serve`（或环境变量 `LING_SELFHOST=1`）直调纯 `.ling` 自举引擎；
+  - `ling build <文件> --backend stage7` 直调纯 `.ling` MIR+RegAlloc 零链接器原生后端；
+  - VS Code 插件（`editors/vscode-ling` v0.9.0）新增 `ling.useSelfhostLsp` 与 `ling.useSelfhostDap`。
+
+### 4. 跨平台多后端（Linux ELF64 + WebAssembly 1.0）与 Playground v0.9
+- **Linux x86-64 ELF64 零链接器后端**（[灵语ELF后端.ling](bootstrap/灵语ELF后端.ling)）：消费统一 MIR，支持 System V AMD64 ABI 与 Linux `syscall`（`sys_write`/`sys_exit` 等），直出标准静态 ELF64 可执行文件。
+- **WebAssembly 1.0 纯 `.ling` 二进制编码器**（[灵语WASM后端.ling](bootstrap/灵语WASM后端.ling)）：消费统一 MIR，手写 LEB128/SLEB128 与全部 Section 编码，经 Node.js `WebAssembly.validate()` 与 `WebAssembly.instantiate()` 实跑递归/循环/浮点/线性内存验真。
+- **Playground v0.9**（[playground/index.html](playground/index.html)）：`crates/ling-wasm` 新增导出 `ling_wasm_dump_ir`，重编 `playground/ling_wasm.wasm`，升级中文 MIR 视图与 v0.9 综合示例。
+
+### 5. 13 大纯 `.ling` 标准库：原生 WinSock2/WinHTTP 网络、AI 编排与零改语法自进化引擎
+- 原有 10 大库：`数学库`、`集合库`、`文本库`、`系统库`、`数据表`、`窗口库`、`结构解析`、`知识库`、`关系数据库`、`模型协议`。
+- **新增 3 大原生底座与自进化标准库（`stdlib/`）**：
+  - [标准/网络库](stdlib/网络库.ling)：FFI 封装 `ws2_32.dll` 真实并发 TCP 监听与 `winhttp.dll` 原生 HTTPS/SSE 客户端，并已接入 [灵语服务与CLI.ling](bootstrap/灵语服务与CLI.ling) 实现真实本地 TCP HTTP 服务。
+  - [标准/人工智能库](stdlib/人工智能库.ling)：纯 `.ling` 组合网络库 + SAP + RAG + MCP，实现多模型容灾降级重试、SSE 流式聚合、缓存、Trace 与离线 `--mock` 注入。
+  - [标准/自进化引擎](stdlib/自进化引擎.ling)：零语法改动实现「失败诊断/评测低分采样 → 候选补丁生成 → 隔离沙盒校验（词法+语义+格式化+单测+评测+bootstrap 不动点守门）→ 达标采纳 / 坏补丁自动回滚」完整闭环。
 
 ## 快速开始
 
 ```bash
-# 1. 创建纯中文新项目 / 添加依赖包 / 静态检查
-ling init my_ai_app
-ling add 几何包 ./vendor/geo
-ling check
+# 1. 查看版本与体验 --selfhost 纯 .ling 自举工具链
+ling --version
+ling --selfhost check examples/18_v07方法泛型代数枚举与并发.ling
+ling --selfhost dump-ir examples/19_s7_sample.ling
+ling build examples/19_s7_sample.ling --backend stage7 -o dist/cli_stage7_sample.exe
 
-# 2. 体验 v0.7/v0.8 结构体方法、泛型、代数枚举解构匹配、多线程通道与 GC
-ling test examples/18_v07方法泛型代数枚举与并发.ling
-ling doc examples/18_v07方法泛型代数枚举与并发.ling -o dist/api.md
-ling bench examples/18_v07方法泛型代数枚举与并发.ling --entry 建矩形 --arg 3.0 --arg 4.0 -n 500
-
-# 3. 体验 Stage-7 v2 全特性原生编译 + 真·三阶段字节级不动点自举（0% Rust / 0% Cranelift）
+# 2. 体验 Stage-7 v3（MIR 寄存器分配 + 安全 GC + 无 SEH 异常 + Win32 并发 + 三阶段不动点）
 ling test bootstrap/灵语Stage7全自举编译器.ling
-.\dist\灵语Stage7全特性闭环.exe
-.\dist\ling_stageC_compiler.exe examples/19_s7_sample.ling dist/s7_stageC_sample.exe
-.\dist\s7_stageC_sample.exe
 
-# 4. 运行纯 .ling MIR 优化器、4 大新增运行时库与全套自举工具链测试
-ling test bootstrap/灵语中间表示.ling
-ling test stdlib/结构解析.ling
-ling test stdlib/知识库.ling
-ling test stdlib/关系数据库.ling
-ling test stdlib/模型协议.ling
+# 3. 体验跨平台 Linux ELF64 与 WebAssembly 1.0 纯 .ling 原生后端
+ling test bootstrap/灵语ELF后端.ling
+ling test bootstrap/灵语WASM后端.ling
+
+# 4. 体验纯 .ling WinSock2/WinHTTP 原生网络、AI 编排、真实 TCP 服务与自进化闭环
+ling test stdlib/网络库.ling
+ling test stdlib/人工智能库.ling
+ling test stdlib/自进化引擎.ling
 ling test bootstrap/灵语服务与CLI.ling
 ```
 
