@@ -65,11 +65,24 @@ fn main() {
             return;
         }
         "-V" | "--version" | "version" => {
-            println!("ling 2.0.0 (灵语纯中文原生 AI 与通用编程语言 / 默认全栈自举优先 + 0%-Rust 不动点驱动 + Stage-7 v5/ELF64/ARM64/WASM + 0%-Rust WASM游乐场 + 跨平台FFI标准库)");
+            println!("ling 2.1.0 (灵语纯中文原生 AI 与通用编程语言 / 全栈 0%-Rust 原生不动点快路径 + Stage-7 v5/ELF64/ARM64/WASM + 0%-Rust WASM游乐场 + 跨平台FFI标准库)");
             return;
         }
         "lsp" => {
             if selfhost {
+                if let Some(res) = try_run_native_selfhost_stdio(&["lsp".to_string()]) {
+                    match res {
+                        Ok(code) => {
+                            if code != 0 {
+                                process::exit(code);
+                            }
+                            return;
+                        }
+                        Err(e) => {
+                            eprintln!("0%-Rust 原生 LSP 启动失败，回退至自举解释路径: {}", e);
+                        }
+                    }
+                }
                 match run_selfhost_ling_fn("bootstrap/灵语语言服务器.ling", "启动LSP标准输入输出服务", &[]) {
                     Ok(_) => return,
                     Err(e) => {
@@ -83,6 +96,19 @@ fn main() {
         }
         "debug" | "dap" => {
             if selfhost {
+                if let Some(res) = try_run_native_selfhost_stdio(&["dap".to_string()]) {
+                    match res {
+                        Ok(code) => {
+                            if code != 0 {
+                                process::exit(code);
+                            }
+                            return;
+                        }
+                        Err(e) => {
+                            eprintln!("0%-Rust 原生 DAP 启动失败，回退至自举解释路径: {}", e);
+                        }
+                    }
+                }
                 match run_selfhost_ling_fn("bootstrap/灵语调试器.ling", "启动DAP标准输入输出服务", &[]) {
                     Ok(_) => return,
                     Err(e) => {
@@ -96,6 +122,19 @@ fn main() {
         }
         "repl" => {
             if selfhost {
+                if let Some(res) = try_run_native_selfhost_stdio(&["repl".to_string()]) {
+                    match res {
+                        Ok(code) => {
+                            if code != 0 {
+                                process::exit(code);
+                            }
+                            return;
+                        }
+                        Err(e) => {
+                            eprintln!("0%-Rust 原生 REPL 启动失败，回退至自举解释路径: {}", e);
+                        }
+                    }
+                }
                 match run_selfhost_ling_fn("bootstrap/灵语服务与CLI.ling", "启动纯灵语REPLCLI", &[]) {
                     Ok(_) => return,
                     Err(e) => {
@@ -121,6 +160,20 @@ fn main() {
         "init" => {
             let dir = args.get(2).map(|s| s.as_str()).unwrap_or("ling-demo");
             if selfhost {
+                if let Some(res) = try_run_native_selfhost(&["init".to_string(), dir.to_string()]) {
+                    match res {
+                        Ok((code, out)) => {
+                            print_normalized_stdout(&out);
+                            if code != 0 {
+                                process::exit(code);
+                            }
+                            return;
+                        }
+                        Err(e) => {
+                            eprintln!("0%-Rust 原生初始化失败，回退至自举解释路径: {}", e);
+                        }
+                    }
+                }
                 match run_selfhost_ling_fn("bootstrap/灵语包管理器.ling", "初始化项目CLI", &[dir.to_string()]) {
                     Ok(out) => {
                         println!("{}", out);
@@ -164,6 +217,31 @@ fn main() {
             let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
             if selfhost {
                 let cwd_str = cwd.to_string_lossy().to_string();
+                let mut native_args = vec![
+                    "add".to_string(),
+                    pkg_name.clone(),
+                    src_arg.clone(),
+                    "--cwd".to_string(),
+                    cwd_str.clone(),
+                ];
+                if let Some(r) = rev {
+                    native_args.push("--rev".to_string());
+                    native_args.push(r.to_string());
+                }
+                if let Some(res) = try_run_native_selfhost(&native_args) {
+                    match res {
+                        Ok((code, out)) => {
+                            print_normalized_stdout(&out);
+                            if code != 0 {
+                                process::exit(code);
+                            }
+                            return;
+                        }
+                        Err(e) => {
+                            eprintln!("0%-Rust 原生添加依赖失败，回退至自举解释路径: {}", e);
+                        }
+                    }
+                }
                 match run_selfhost_ling_fn(
                     "bootstrap/灵语包管理器.ling",
                     "添加依赖CLI",
@@ -192,6 +270,24 @@ fn main() {
             let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
             if selfhost {
                 let cwd_str = cwd.to_string_lossy().to_string();
+                if let Some(res) = try_run_native_selfhost(&[
+                    "install".to_string(),
+                    "--cwd".to_string(),
+                    cwd_str.clone(),
+                ]) {
+                    match res {
+                        Ok((code, out)) => {
+                            print_normalized_stdout(&out);
+                            if code != 0 {
+                                process::exit(code);
+                            }
+                            return;
+                        }
+                        Err(e) => {
+                            eprintln!("0%-Rust 原生安装依赖失败，回退至自举解释路径: {}", e);
+                        }
+                    }
+                }
                 match run_selfhost_ling_fn("bootstrap/灵语包管理器.ling", "安装依赖CLI", &[cwd_str]) {
                     Ok(out) => {
                         println!("{}", out);
@@ -220,6 +316,25 @@ fn main() {
             let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
             if selfhost {
                 let cwd_str = cwd.to_string_lossy().to_string();
+                if let Some(res) = try_run_native_selfhost(&[
+                    "remove".to_string(),
+                    pkg_name.clone(),
+                    "--cwd".to_string(),
+                    cwd_str.clone(),
+                ]) {
+                    match res {
+                        Ok((code, out)) => {
+                            print_normalized_stdout(&out);
+                            if code != 0 {
+                                process::exit(code);
+                            }
+                            return;
+                        }
+                        Err(e) => {
+                            eprintln!("0%-Rust 原生移除依赖失败，回退至自举解释路径: {}", e);
+                        }
+                    }
+                }
                 match run_selfhost_ling_fn("bootstrap/灵语包管理器.ling", "移除依赖CLI", &[cwd_str, pkg_name.clone()]) {
                     Ok(out) => {
                         println!("{}", out);
@@ -245,6 +360,25 @@ fn main() {
             let sub = args.get(2).map(|s| s.as_str()).unwrap_or("list");
             if selfhost {
                 let cwd_str = cwd.to_string_lossy().to_string();
+                if let Some(res) = try_run_native_selfhost(&[
+                    "pkg".to_string(),
+                    sub.to_string(),
+                    "--cwd".to_string(),
+                    cwd_str.clone(),
+                ]) {
+                    match res {
+                        Ok((code, out)) => {
+                            print_normalized_stdout(&out);
+                            if code != 0 {
+                                process::exit(code);
+                            }
+                            return;
+                        }
+                        Err(e) => {
+                            eprintln!("0%-Rust 原生包管理失败，回退至自举解释路径: {}", e);
+                        }
+                    }
+                }
                 let fn_name = match sub {
                     "list" | "ls" | "列表" => "列出依赖CLI",
                     "install" | "安装" => "安装依赖CLI",
@@ -352,6 +486,20 @@ fn main() {
         }
         "dump-ast" => {
             if selfhost {
+                if let Some(res) = try_run_native_selfhost(&["dump-ast".to_string(), file_path.to_string()]) {
+                    match res {
+                        Ok((code, out)) => {
+                            print_normalized_stdout(&out);
+                            if code != 0 {
+                                process::exit(code);
+                            }
+                            return;
+                        }
+                        Err(e) => {
+                            eprintln!("0%-Rust 原生 AST 导出失败，回退至自举解释路径: {}", e);
+                        }
+                    }
+                }
                 match run_selfhost_ling_fn("bootstrap/灵语服务与CLI.ling", "导出AST文本CLI", &[file_path.to_string()]) {
                     Ok(out) => {
                         println!("{}", out);
@@ -529,6 +677,42 @@ fn main() {
                     process::exit(1);
                 });
                 let watch_path = if watch { file_path.to_string() } else { String::new() };
+                let mut native_args = vec![
+                    "serve".to_string(),
+                    file_path.to_string(),
+                    "--host".to_string(),
+                    host.clone(),
+                    "-p".to_string(),
+                    port.to_string(),
+                ];
+                if !entry.is_empty() {
+                    native_args.push("--entry".to_string());
+                    native_args.push(entry.clone());
+                }
+                if !api_key.is_empty() {
+                    native_args.push("--api-key".to_string());
+                    native_args.push(api_key.clone());
+                }
+                if watch {
+                    native_args.push("--watch".to_string());
+                }
+                if !sessions_dir.is_empty() {
+                    native_args.push("--sessions-dir".to_string());
+                    native_args.push(sessions_dir.clone());
+                }
+                if let Some(res) = try_run_native_selfhost_stdio(&native_args) {
+                    match res {
+                        Ok(code) => {
+                            if code != 0 {
+                                process::exit(code);
+                            }
+                            return;
+                        }
+                        Err(e) => {
+                            eprintln!("0%-Rust 原生 HTTP 服务启动失败，回退至自举解释路径: {}", e);
+                        }
+                    }
+                }
                 match run_selfhost_ling_fn(
                     "bootstrap/灵语服务与CLI.ling",
                     "启动纯灵语HTTP服务CLI",
@@ -638,6 +822,31 @@ fn main() {
                     html = true;
                 }
             }
+            if selfhost {
+                let mut native_args = vec!["doc".to_string(), file_path.to_string()];
+                if html {
+                    native_args.push("--html".to_string());
+                }
+                if let Some(ref out) = out_file {
+                    native_args.push("-o".to_string());
+                    native_args.push(out.to_string_lossy().to_string());
+                }
+                if let Some(res) = try_run_native_selfhost(&native_args) {
+                    match res {
+                        Ok((code, out)) => {
+                            if code != 0 {
+                                eprint!("{}", out.replace("\r\n", "\n"));
+                                process::exit(code);
+                            }
+                            print_normalized_stdout(&out);
+                            return;
+                        }
+                        Err(e) => {
+                            eprintln!("0%-Rust 原生文档生成失败，回退至自举解释路径: {}", e);
+                        }
+                    }
+                }
+            }
             let doc_res = if selfhost {
                 let src = fs::read_to_string(file_path).map_err(|e| format!("无法读取文件: {}", e));
                 src.and_then(|s| {
@@ -711,6 +920,32 @@ fn main() {
                 i += 1;
             }
             if selfhost {
+                let mut native_args = vec![
+                    "bench".to_string(),
+                    file_path.to_string(),
+                    "-n".to_string(),
+                    iters.to_string(),
+                    "-w".to_string(),
+                    warmup.to_string(),
+                ];
+                if let Some(ref e) = entry {
+                    native_args.push("--entry".to_string());
+                    native_args.push(e.clone());
+                }
+                if let Some(res) = try_run_native_selfhost(&native_args) {
+                    match res {
+                        Ok((code, out)) => {
+                            print_normalized_stdout(&out);
+                            if code != 0 {
+                                process::exit(code);
+                            }
+                            return;
+                        }
+                        Err(e) => {
+                            eprintln!("0%-Rust 原生压测失败，回退至自举解释路径: {}", e);
+                        }
+                    }
+                }
                 match run_selfhost_ling_fn(
                     "bootstrap/灵语评测与压测.ling",
                     "运行微基准CLI",
@@ -774,6 +1009,30 @@ fn main() {
                 process::exit(1);
             }
             if selfhost {
+                let mut native_args = vec![
+                    "eval".to_string(),
+                    file_path.to_string(),
+                    "--dataset".to_string(),
+                    dataset.clone(),
+                ];
+                if let Some(ref e) = entry {
+                    native_args.push("--entry".to_string());
+                    native_args.push(e.clone());
+                }
+                if let Some(res) = try_run_native_selfhost(&native_args) {
+                    match res {
+                        Ok((code, out)) => {
+                            print_normalized_stdout(&out);
+                            if code != 0 {
+                                process::exit(code);
+                            }
+                            return;
+                        }
+                        Err(e) => {
+                            eprintln!("0%-Rust 原生评测失败，回退至自举解释路径: {}", e);
+                        }
+                    }
+                }
                 let src = fs::read_to_string(file_path).unwrap_or_else(|e| {
                     eprintln!("无法读取文件 '{}': {}", file_path, e);
                     process::exit(1);
@@ -832,6 +1091,33 @@ fn main() {
                 }
                 i += 1;
             }
+            if selfhost {
+                let mut native_args = vec![
+                    "gen".to_string(),
+                    file_path.to_string(),
+                    "--target".to_string(),
+                    target.clone(),
+                ];
+                if let Some(ref path) = out_file {
+                    native_args.push("-o".to_string());
+                    native_args.push(path.to_string_lossy().to_string());
+                }
+                if let Some(res) = try_run_native_selfhost(&native_args) {
+                    match res {
+                        Ok((code, out)) => {
+                            if code != 0 {
+                                eprint!("{}", out.replace("\r\n", "\n"));
+                                process::exit(code);
+                            }
+                            print_normalized_stdout(&out);
+                            return;
+                        }
+                        Err(e) => {
+                            eprintln!("0%-Rust 原生 SDK 生成失败，回退至自举解释路径: {}", e);
+                        }
+                    }
+                }
+            }
             let code = if selfhost {
                 let src = fs::read_to_string(file_path).unwrap_or_else(|e| {
                     eprintln!("无法读取文件 '{}': {}", file_path, e);
@@ -879,6 +1165,29 @@ fn main() {
         "run" => {
             let opts = parse_run_opts(rest);
             if explicit_selfhost {
+                let mut native_args = vec!["run".to_string(), file_path.to_string()];
+                if let Some(ref e) = opts.entry {
+                    native_args.push("--entry".to_string());
+                    native_args.push(e.clone());
+                }
+                for a in &opts.args {
+                    native_args.push("--arg".to_string());
+                    native_args.push(a.clone());
+                }
+                if let Some(res) = try_run_native_selfhost(&native_args) {
+                    match res {
+                        Ok((code, out)) => {
+                            print_normalized_stdout(&out);
+                            if code != 0 {
+                                process::exit(code);
+                            }
+                            return;
+                        }
+                        Err(e) => {
+                            eprintln!("0%-Rust 原生运行失败，回退至自举解释路径: {}", e);
+                        }
+                    }
+                }
                 let args_json = serde_json::to_string(&opts.args).unwrap_or_else(|_| "[]".to_string());
                 match run_selfhost_ling_fn(
                     "bootstrap/灵语服务与CLI.ling",
@@ -964,11 +1273,39 @@ fn main() {
                         let _ = fs::create_dir_all(parent);
                     }
                 }
+                let out_str = opts.output.to_string_lossy().to_string();
+                let mut native_args = vec![
+                    "build".to_string(),
+                    file_path.to_string(),
+                    "--backend".to_string(),
+                    opts.backend.clone(),
+                    "-o".to_string(),
+                    out_str.clone(),
+                ];
+                if let Some(ref e) = opts.entry {
+                    native_args.push("--entry".to_string());
+                    native_args.push(e.clone());
+                }
+                if let Some(res) = try_run_native_selfhost(&native_args) {
+                    match res {
+                        Ok((code, out)) => {
+                            let msg = out.replace("\r\n", "\n");
+                            let trimmed = msg.trim_end();
+                            println!("{} (耗时 {}ms, 0%-Rust原生快路径)", trimmed, started.elapsed().as_millis());
+                            if code != 0 || trimmed.contains("失败") {
+                                process::exit(if code != 0 { code } else { 1 });
+                            }
+                            return;
+                        }
+                        Err(e) => {
+                            eprintln!("0%-Rust 原生多后端构建失败，回退至自举解释路径: {}", e);
+                        }
+                    }
+                }
                 let src = fs::read_to_string(file_path).unwrap_or_else(|e| {
                     eprintln!("无法读取文件 '{}': {}", file_path, e);
                     process::exit(1);
                 });
-                let out_str = opts.output.to_string_lossy().to_string();
                 let (script, fn_name, call_args) = if is_wasm {
                     ("bootstrap/灵语WASM后端.ling", "写出WASM文件CLI", vec![src, out_str])
                 } else if is_elf {
@@ -1009,13 +1346,17 @@ fn main() {
                 let out_str = opts.output.to_string_lossy().to_string();
                 let entry_arg = opts.entry.clone().unwrap_or_default();
                 let is_ast_backend = opts.backend.eq_ignore_ascii_case("stage7-ast");
-                if !is_ast_backend {
+                {
                     let mut native_args = vec![
                         "build".to_string(),
                         file_path.to_string(),
                         "-o".to_string(),
                         out_str.clone(),
                     ];
+                    if is_ast_backend {
+                        native_args.push("--backend".to_string());
+                        native_args.push("stage7-ast".to_string());
+                    }
                     if !entry_arg.is_empty() {
                         native_args.push("--entry".to_string());
                         native_args.push(entry_arg.clone());
@@ -1141,6 +1482,20 @@ fn main() {
         "test" => {
             let opts = parse_run_opts(rest);
             if explicit_selfhost {
+                if let Some(res) = try_run_native_selfhost(&["test".to_string(), file_path.to_string()]) {
+                    match res {
+                        Ok((code, out)) => {
+                            print_normalized_stdout(&out);
+                            if code != 0 {
+                                process::exit(code);
+                            }
+                            return;
+                        }
+                        Err(e) => {
+                            eprintln!("0%-Rust 原生测试失败，回退至自举解释路径: {}", e);
+                        }
+                    }
+                }
                 match run_selfhost_ling_fn("bootstrap/灵语服务与CLI.ling", "测试文件CLI", &[file_path.to_string()]) {
                     Ok(out) => {
                         println!("{}", out);
@@ -1406,9 +1761,27 @@ fn resolve_native_selfhost_driver() -> Option<PathBuf> {
         "bootstrap/灵语中间表示.ling",
         "bootstrap/灵语机器码基元.ling",
         "bootstrap/灵语Stage7全自举编译器.ling",
+        "bootstrap/灵语ELF后端.ling",
+        "bootstrap/灵语WASM后端.ling",
+        "bootstrap/灵语ARM64后端.ling",
         "bootstrap/灵语类型检查器.ling",
         "bootstrap/灵语格式化器.ling",
+        "bootstrap/灵语文档生成器.ling",
+        "bootstrap/灵语SDK生成器.ling",
+        "bootstrap/灵语包管理器.ling",
+        "bootstrap/灵语解释器.ling",
+        "bootstrap/灵语服务与CLI.ling",
+        "bootstrap/灵语评测与压测.ling",
+        "bootstrap/灵语语言服务器.ling",
+        "bootstrap/灵语调试器.ling",
         "bootstrap/灵语全量自举驱动.ling",
+        "stdlib/结构解析.ling",
+        "stdlib/网络库.ling",
+        "stdlib/正则库.ling",
+        "stdlib/数学库.ling",
+        "stdlib/集合库.ling",
+        "stdlib/文本库.ling",
+        "stdlib/数据表.ling",
     ];
     for rel in core_sources {
         if let Ok(src_path) = resolve_bootstrap_script(rel) {
@@ -1422,6 +1795,14 @@ fn resolve_native_selfhost_driver() -> Option<PathBuf> {
     Some(bin_path)
 }
 
+fn print_normalized_stdout(out: &str) {
+    let trimmed = out.replace("\r\n", "\n");
+    print!("{}", trimmed);
+    if !trimmed.is_empty() && !trimmed.ends_with('\n') {
+        println!();
+    }
+}
+
 fn try_run_native_selfhost(args: &[String]) -> Option<Result<(i32, String), String>> {
     let bin = resolve_native_selfhost_driver()?;
     let res = Command::new(&bin)
@@ -1433,6 +1814,16 @@ fn try_run_native_selfhost(args: &[String]) -> Option<Result<(i32, String), Stri
             let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
             (code, stdout)
         });
+    Some(res)
+}
+
+fn try_run_native_selfhost_stdio(args: &[String]) -> Option<Result<i32, String>> {
+    let bin = resolve_native_selfhost_driver()?;
+    let res = Command::new(&bin)
+        .args(args)
+        .status()
+        .map_err(|e| format!("无法执行 {}: {}", bin.display(), e))
+        .map(|status| status.code().unwrap_or(1));
     Some(res)
 }
 
@@ -1738,10 +2129,10 @@ fn detect_rust_sysroot() -> Result<PathBuf, String> {
 
 fn print_usage() {
     eprintln!(
-        "灵语（Ling）v2.0 原生 AI 与通用编程语言编译器 (默认自举优先 + 0%-Rust 不动点驱动 + Stage-7 v5/ELF64/ARM64/WASM + 0%-Rust WASM游乐场)\n\n\
+        "灵语（Ling）v2.1 原生 AI 与通用编程语言编译器 (全栈 0%-Rust 原生不动点快路径 + Stage-7 v5/ELF64/ARM64/WASM + 0%-Rust WASM游乐场)\n\n\
          全局开关:\n\
-           默认模式                                      工具链命令（init/add/install/remove/pkg/repl/check/fmt/doc/gen/dump-ast/dump-ir/bench/eval/build/lsp/dap/serve）默认直连纯 .ling 自举引擎\n\
-           --selfhost / LING_SELFHOST=1                  连同 run/test 也切换至纯 .ling 解释器引擎\n\
+           默认模式                                      全部工具链命令（init/add/install/remove/pkg/repl/check/fmt/doc/gen/dump-ast/dump-ir/bench/eval/build/lsp/dap/serve）直连 0%-Rust 全量自举原生引擎\n\
+           --selfhost / LING_SELFHOST=1                  连同 run/test 也切换至 0%-Rust 原生自举解释器\n\
            --rust / LING_SELFHOST=0                      显式回退至传统 Rust 编译工具链\n\n\
          用法:\n\
            ling init [项目目录]                          创建灵语起步项目模板（含 ling.toml）\n\

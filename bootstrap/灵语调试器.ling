@@ -16,7 +16,7 @@
 # 一、严格类型化 JSON 构造与解析辅助
 # ============================================================
 
-函数 JSON串（串：文本）-》 文本 ｛
+函数 DAP_JSON串（串：文本）-》 文本 ｛
     返回 序列化（串）
 ｝
 
@@ -31,7 +31,7 @@
     返回 “false”
 ｝
 
-函数 JSON空（）-》 文本 ｛
+函数 DAP_JSON空（）-》 文本 ｛
     返回 “null”
 ｝
 
@@ -39,11 +39,11 @@
     返回 序列化（键）＋ “:” ＋ 原始值JSON
 ｝
 
-函数 JSON对象（字段表：文本【】）-》 文本 ｛
+函数 DAP_JSON对象（字段表：文本【】）-》 文本 ｛
     返回 “{” ＋ 拼接（字段表，“,”）＋ “}”
 ｝
 
-函数 JSON数组（项表：文本【】）-》 文本 ｛
+函数 DAP_JSON数组（项表：文本【】）-》 文本 ｛
     返回 “[” ＋ 拼接（项表，“,”）＋ “]”
 ｝
 
@@ -323,23 +323,23 @@
 ）-》 文本 ｛
     字段 ＝ 【
         JSON字段（“seq”，JSON整数（下个DAP序号（态））），
-        JSON字段（“type”，JSON串（“response”）），
+        JSON字段（“type”，DAP_JSON串（“response”）），
         JSON字段（“request_seq”，JSON整数（请求序）），
         JSON字段（“success”，JSON布尔（成功）），
-        JSON字段（“command”，JSON串（命令）），
+        JSON字段（“command”，DAP_JSON串（命令）），
         JSON字段（“body”，体JSON）
     】
     若 错误消息 ！＝ “” ｛
-        追加（字段，JSON字段（“message”，JSON串（错误消息）））
+        追加（字段，JSON字段（“message”，DAP_JSON串（错误消息）））
     ｝
-    返回 JSON对象（字段）
+    返回 DAP_JSON对象（字段）
 ｝
 
 函数 入队DAP事件（态：DAP会话状态，事件名：文本，体JSON：文本）｛
-    报文 ＝ JSON对象（【
+    报文 ＝ DAP_JSON对象（【
         JSON字段（“seq”，JSON整数（下个DAP序号（态））），
-        JSON字段（“type”，JSON串（“event”）），
-        JSON字段（“event”，JSON串（事件名）），
+        JSON字段（“type”，DAP_JSON串（“event”）），
+        JSON字段（“event”，DAP_JSON串（事件名）），
         JSON字段（“body”，体JSON）
     】）
     表 ＝ 态。待发事件表
@@ -358,9 +358,9 @@
     总出 ＝ 长度（快照。输出表）
     位 ＝ 态。已发输出数
     循环 位 《 总出 ｛
-        入队DAP事件（态，“output”，JSON对象（【
-            JSON字段（“category”，JSON串（“stdout”）），
-            JSON字段（“output”，JSON串（快照。输出表【位】＋ “\n”））
+        入队DAP事件（态，“output”，DAP_JSON对象（【
+            JSON字段（“category”，DAP_JSON串（“stdout”）），
+            JSON字段（“output”，DAP_JSON串（快照。输出表【位】＋ “\n”））
         】））
         位 ＋＝ 1
     ｝
@@ -372,12 +372,12 @@
         若 原 ＝＝ “” ｛
             原 ＝ “step”
         ｝
-        入队DAP事件（态，“stopped”，JSON对象（【
-            JSON字段（“reason”，JSON串（原）），
+        入队DAP事件（态，“stopped”，DAP_JSON对象（【
+            JSON字段（“reason”，DAP_JSON串（原）），
             JSON字段（“threadId”，JSON整数（1）），
             JSON字段（“allThreadsStopped”，JSON布尔（真）），
             JSON字段（“line”，JSON整数（快照。行号）），
-            JSON字段（“description”，JSON串（“暂停在第 ” ＋ 转文本（快照。行号）＋ “ 行 (” ＋ 原 ＋ “)”））
+            JSON字段（“description”，DAP_JSON串（“暂停在第 ” ＋ 转文本（快照。行号）＋ “ 行 (” ＋ 原 ＋ “)”））
         】））
         返回
     ｝
@@ -385,23 +385,23 @@
     若 快照。已结束 ｛
         态。已结束 ＝ 真
         若 快照。成功 ｛
-            入队DAP事件（态，“output”，JSON对象（【
-                JSON字段（“category”，JSON串（“stdout”）），
-                JSON字段（“output”，JSON串（“=> 调试结束，返回值: ” ＋ 快照。显示值 ＋ “\n”））
+            入队DAP事件（态，“output”，DAP_JSON对象（【
+                JSON字段（“category”，DAP_JSON串（“stdout”）），
+                JSON字段（“output”，DAP_JSON串（“=> 调试结束，返回值: ” ＋ 快照。显示值 ＋ “\n”））
             】））
-            入队DAP事件（态，“terminated”，JSON对象（【】））
-            入队DAP事件（态，“exited”，JSON对象（【
+            入队DAP事件（态，“terminated”，DAP_JSON对象（【】））
+            入队DAP事件（态，“exited”，DAP_JSON对象（【
                 JSON字段（“exitCode”，JSON整数（0））
             】））
         ｝ 否则 ｛
             若 快照。错误 ！＝ “” ｛
-                入队DAP事件（态，“output”，JSON对象（【
-                    JSON字段（“category”，JSON串（“stderr”）），
-                    JSON字段（“output”，JSON串（“调试运行错误: ” ＋ 快照。错误 ＋ “\n”））
+                入队DAP事件（态，“output”，DAP_JSON对象（【
+                    JSON字段（“category”，DAP_JSON串（“stderr”）），
+                    JSON字段（“output”，DAP_JSON串（“调试运行错误: ” ＋ 快照。错误 ＋ “\n”））
                 】））
             ｝
-            入队DAP事件（态，“terminated”，JSON对象（【】））
-            入队DAP事件（态，“exited”，JSON对象（【
+            入队DAP事件（态，“terminated”，DAP_JSON对象（【】））
+            入队DAP事件（态，“exited”，DAP_JSON对象（【
                 JSON字段（“exitCode”，JSON整数（1））
             】））
         ｝
@@ -467,10 +467,10 @@
     显示 ＝ 值转显示（器。堆值，器。堆元，器。堆文，值）
     类型名 ＝ 运行值类型中文（器。堆值，器。堆元，值）
     子引 ＝ 变量子引用（器，值）
-    返回 JSON对象（【
-        JSON字段（“name”，JSON串（名）），
-        JSON字段（“value”，JSON串（显示）），
-        JSON字段（“type”，JSON串（类型名）），
+    返回 DAP_JSON对象（【
+        JSON字段（“name”，DAP_JSON串（名）），
+        JSON字段（“value”，DAP_JSON串（显示）），
+        JSON字段（“type”，DAP_JSON串（类型名）），
         JSON字段（“variablesReference”，JSON整数（子引））
     】）
 ｝
@@ -519,7 +519,7 @@
 
     # 1. initialize
     若 命令 ＝＝ “initialize” ｛
-        体 ＝ JSON对象（【
+        体 ＝ DAP_JSON对象（【
             JSON字段（“supportsConfigurationDoneRequest”，JSON布尔（真）），
             JSON字段（“supportsEvaluateForHovers”，JSON布尔（真）），
             JSON字段（“supportsTerminateRequest”，JSON布尔（真）），
@@ -527,7 +527,7 @@
             JSON字段（“supportsStepBack”，JSON布尔（假））
         】）
         响应 ＝ 构造DAP响应（态，请求序，真，“initialize”，体）
-        入队DAP事件（态，“initialized”，JSON对象（【】））
+        入队DAP事件（态，“initialized”，DAP_JSON对象（【】））
         返回 响应
     ｝
 
@@ -568,7 +568,7 @@
         若 ！器。成功 ｛
             态。已加载 ＝ 假
             态。已结束 ＝ 真
-            返回 构造DAP响应（态，请求序，假，“launch”，JSON对象（【】），器。错误）
+            返回 构造DAP响应（态，请求序，假，“launch”，DAP_JSON对象（【】），器。错误）
         ｝
 
         实参节点 ＝ J取字段（档，参，“args”）
@@ -580,7 +580,7 @@
         ｝
         态。执行器 ＝ 器
         态。已加载 ＝ 真
-        返回 构造DAP响应（态，请求序，真，“launch”，JSON对象（【】））
+        返回 构造DAP响应（态，请求序，真，“launch”，DAP_JSON对象（【】））
     ｝
 
     # 3. setBreakpoints
@@ -618,22 +618,22 @@
                 态。执行器 ＝ 器
             ｝
             遍历 行 在 行号表 ｛
-                追加（验证项，JSON对象（【
+                追加（验证项，DAP_JSON对象（【
                     JSON字段（“verified”，JSON布尔（真）），
                     JSON字段（“line”，JSON整数（行））
                 】））
             ｝
         ｝ 否则 ｛
             遍历 行 在 行号表 ｛
-                追加（验证项，JSON对象（【
+                追加（验证项，DAP_JSON对象（【
                     JSON字段（“verified”，JSON布尔（假）），
                     JSON字段（“line”，JSON整数（行））
                 】））
             ｝
         ｝
 
-        体 ＝ JSON对象（【
-            JSON字段（“breakpoints”，JSON数组（验证项））
+        体 ＝ DAP_JSON对象（【
+            JSON字段（“breakpoints”，DAP_JSON数组（验证项））
         】）
         返回 构造DAP响应（态，请求序，真，“setBreakpoints”，体）
     ｝
@@ -641,7 +641,7 @@
     # 4. configurationDone
     若 命令 ＝＝ “configurationDone” ｛
         若 ！态。已加载 ｛
-            返回 构造DAP响应（态，请求序，假，“configurationDone”，JSON对象（【】），“尚未 launch 目标程序”）
+            返回 构造DAP响应（态，请求序，假，“configurationDone”，DAP_JSON对象（【】），“尚未 launch 目标程序”）
         ｝
         模式 ＝ “continue”
         若 态。入口暂停 ｛
@@ -651,19 +651,19 @@
         器 ＝ 态。执行器
         快照 ＝ 调试继续（器，模式）
         态。执行器 ＝ 器
-        响应 ＝ 构造DAP响应（态，请求序，真，“configurationDone”，JSON对象（【】））
+        响应 ＝ 构造DAP响应（态，请求序，真，“configurationDone”，DAP_JSON对象（【】））
         同步调试输出与终止事件（态，快照）
         返回 响应
     ｝
 
     # 5. threads
     若 命令 ＝＝ “threads” ｛
-        线程项 ＝ JSON对象（【
+        线程项 ＝ DAP_JSON对象（【
             JSON字段（“id”，JSON整数（1）），
-            JSON字段（“name”，JSON串（“主线程”））
+            JSON字段（“name”，DAP_JSON串（“主线程”））
         】）
-        体 ＝ JSON对象（【
-            JSON字段（“threads”，JSON数组（【线程项】））
+        体 ＝ DAP_JSON对象（【
+            JSON字段（“threads”，DAP_JSON数组（【线程项】））
         】）
         返回 构造DAP响应（态，请求序，真，“threads”，体）
     ｝
@@ -695,13 +695,13 @@
             若 路径 ＝＝ “” ｛
                 路径 ＝ 态。程序路径
             ｝
-            源对象 ＝ JSON对象（【
-                JSON字段（“name”，JSON串（提取文件名（路径））），
-                JSON字段（“path”，JSON串（路径））
+            源对象 ＝ DAP_JSON对象（【
+                JSON字段（“name”，DAP_JSON串（提取文件名（路径））），
+                JSON字段（“path”，DAP_JSON串（路径））
             】）
-            帧对象 ＝ JSON对象（【
+            帧对象 ＝ DAP_JSON对象（【
                 JSON字段（“id”，JSON整数（实位 ＋ 1）），
-                JSON字段（“name”，JSON串（帧。函数名）），
+                JSON字段（“name”，DAP_JSON串（帧。函数名）），
                 JSON字段（“source”，源对象），
                 JSON字段（“line”，JSON整数（帧。行号）），
                 JSON字段（“column”，JSON整数（1））
@@ -711,8 +711,8 @@
             游 ＋＝ 1
         ｝
 
-        体 ＝ JSON对象（【
-            JSON字段（“stackFrames”，JSON数组（栈帧JSON表）），
+        体 ＝ DAP_JSON对象（【
+            JSON字段（“stackFrames”，DAP_JSON数组（栈帧JSON表）），
             JSON字段（“totalFrames”，JSON整数（总帧））
         】）
         返回 构造DAP响应（态，请求序，真，“stackTrace”，体）
@@ -724,19 +724,19 @@
         帧号 ＝ J取整数（档，参，“frameId”，长度（链））
         作用域表 ＝ 【】
         若 帧号 》＝ 1 ＆＆ 帧号 《＝ 长度（链）｛
-            追加（作用域表，JSON对象（【
-                JSON字段（“name”，JSON串（“局部变量”）），
+            追加（作用域表，DAP_JSON对象（【
+                JSON字段（“name”，DAP_JSON串（“局部变量”）），
                 JSON字段（“variablesReference”，JSON整数（帧号 × 2）），
                 JSON字段（“expensive”，JSON布尔（假））
             】））
         ｝
-        追加（作用域表，JSON对象（【
-            JSON字段（“name”，JSON串（“全局变量”）），
+        追加（作用域表，DAP_JSON对象（【
+            JSON字段（“name”，DAP_JSON串（“全局变量”）），
             JSON字段（“variablesReference”，JSON整数（1）），
             JSON字段（“expensive”，JSON布尔（假））
         】））
-        体 ＝ JSON对象（【
-            JSON字段（“scopes”，JSON数组（作用域表））
+        体 ＝ DAP_JSON对象（【
+            JSON字段（“scopes”，DAP_JSON数组（作用域表））
         】）
         返回 构造DAP响应（态，请求序，真，“scopes”，体）
     ｝
@@ -759,8 +759,8 @@
                 变项表 ＝ 构造变量列表JSON（态。执行器，合）
             ｝
         ｝
-        体 ＝ JSON对象（【
-            JSON字段（“variables”，JSON数组（变项表））
+        体 ＝ DAP_JSON对象（【
+            JSON字段（“variables”，DAP_JSON数组（变项表））
         】）
         返回 构造DAP响应（态，请求序，真，“variables”，体）
     ｝
@@ -768,14 +768,14 @@
     # 9. next / stepIn / stepOut / continue
     若 命令 ＝＝ “next” 、、 命令 ＝＝ “stepIn” 、、 命令 ＝＝ “stepOut” 、、 命令 ＝＝ “continue” ｛
         若 ！态。已加载 ｛
-            返回 构造DAP响应（态，请求序，假，命令，JSON对象（【】），“尚未 launch 目标程序”）
+            返回 构造DAP响应（态，请求序，假，命令，DAP_JSON对象（【】），“尚未 launch 目标程序”）
         ｝
         器 ＝ 态。执行器
         快照 ＝ 调试继续（器，命令）
         态。执行器 ＝ 器
-        体 ＝ JSON对象（【】）
+        体 ＝ DAP_JSON对象（【】）
         若 命令 ＝＝ “continue” ｛
-            体 ＝ JSON对象（【
+            体 ＝ DAP_JSON对象（【
                 JSON字段（“allThreadsContinued”，JSON布尔（真））
             】）
         ｝
@@ -787,7 +787,7 @@
     # 10. evaluate
     若 命令 ＝＝ “evaluate” ｛
         若 ！态。已加载 ｛
-            返回 构造DAP响应（态，请求序，假，“evaluate”，JSON对象（【】），“尚未 launch 目标程序”）
+            返回 构造DAP响应（态，请求序，假，“evaluate”，DAP_JSON对象（【】），“尚未 launch 目标程序”）
         ｝
         表达 ＝ J取文本（档，参，“expression”，“”）
         帧号 ＝ J取整数（档，参，“frameId”，-1）
@@ -800,16 +800,16 @@
         果 ＝ 在调试帧求值（器，表达，目标词法帧）
         态。执行器 ＝ 器
         若 ！果。成功 ｛
-            体 ＝ JSON对象（【
-                JSON字段（“result”，JSON串（“”）），
-                JSON字段（“type”，JSON串（“”）），
+            体 ＝ DAP_JSON对象（【
+                JSON字段（“result”，DAP_JSON串（“”）），
+                JSON字段（“type”，DAP_JSON串（“”）），
                 JSON字段（“variablesReference”，JSON整数（0））
             】）
             返回 构造DAP响应（态，请求序，假，“evaluate”，体，果。错误）
         ｝
-        体 ＝ JSON对象（【
-            JSON字段（“result”，JSON串（果。显示值）），
-            JSON字段（“type”，JSON串（果。类型名）），
+        体 ＝ DAP_JSON对象（【
+            JSON字段（“result”，DAP_JSON串（果。显示值）），
+            JSON字段（“type”，DAP_JSON串（果。类型名）），
             JSON字段（“variablesReference”，JSON整数（0））
         】）
         返回 构造DAP响应（态，请求序，真，“evaluate”，体）
@@ -824,17 +824,17 @@
             器。已结束 ＝ 真
             态。执行器 ＝ 器
         ｝
-        响应 ＝ 构造DAP响应（态，请求序，真，命令，JSON对象（【】））
+        响应 ＝ 构造DAP响应（态，请求序，真，命令，DAP_JSON对象（【】））
         若 未终 ｛
-            入队DAP事件（态，“terminated”，JSON对象（【】））
-            入队DAP事件（态，“exited”，JSON对象（【
+            入队DAP事件（态，“terminated”，DAP_JSON对象（【】））
+            入队DAP事件（态，“exited”，DAP_JSON对象（【
                 JSON字段（“exitCode”，JSON整数（0））
             】））
         ｝
         返回 响应
     ｝
 
-    返回 构造DAP响应（态，请求序，假，命令，JSON对象（【】），“不支持的 DAP 命令: ” ＋ 命令）
+    返回 构造DAP响应（态，请求序，假，命令，DAP_JSON对象（【】），“不支持的 DAP 命令: ” ＋ 命令）
 ｝
 
 函数 处理DAP消息并返回全部（态：DAP会话状态，消息JSON：文本）-》 文本【】 ｛
