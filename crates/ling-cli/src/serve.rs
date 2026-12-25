@@ -821,24 +821,24 @@ fn handle_openai_chat(
     let args: Vec<LingVal> = if func.params.is_empty() {
         Vec::new()
     } else if func.params.len() == 1 {
-        vec![LingVal::Str(user_msg)]
+        vec![LingVal::str(user_msg)]
     } else {
         // 如果消息本身是 JSON 对象，尝试按字段名映射多参数；否则将第一参数设为消息文本，其余留空
         if let Ok(parsed_obj) = serde_json::from_str::<Value>(&user_msg) {
             if parsed_obj.is_object() {
                 extract_flow_args(func, &parsed_obj).unwrap_or_else(|_| {
-                    let mut v = vec![LingVal::Str(user_msg.clone())];
-                    v.resize(func.params.len(), LingVal::Str(String::new()));
+                    let mut v = vec![LingVal::str(user_msg.as_str())];
+                    v.resize(func.params.len(), LingVal::str(""));
                     v
                 })
             } else {
-                let mut v = vec![LingVal::Str(user_msg)];
-                v.resize(func.params.len(), LingVal::Str(String::new()));
+                let mut v = vec![LingVal::str(user_msg)];
+                v.resize(func.params.len(), LingVal::str(""));
                 v
             }
         } else {
-            let mut v = vec![LingVal::Str(user_msg)];
-            v.resize(func.params.len(), LingVal::Str(String::new()));
+            let mut v = vec![LingVal::str(user_msg)];
+            v.resize(func.params.len(), LingVal::str(""));
             v
         }
     };
@@ -1056,7 +1056,7 @@ fn execute_flow(
 
 fn val_to_chat_content(val: &LingVal) -> String {
     match val {
-        LingVal::Str(s) => s.clone(),
+        LingVal::Str(s) => s.to_string(),
         LingVal::Struct { .. } | LingVal::Map(_) | LingVal::List(_) => {
             serde_json::to_string_pretty(&val.to_json()).unwrap_or_else(|_| val.to_display_string())
         }

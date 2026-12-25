@@ -1,9 +1,12 @@
 mod conc;
+pub mod cow;
 mod db;
 mod ffi;
 mod gui;
 mod mcp;
 mod rag;
+
+pub use cow::{SharedMap, SharedStr, SharedVec};
 
 use ling_ast::{BinOp, TypeExpr, UnaryOp};
 use ling_mir::{MirModule, ModelMeta, ParallelKind, StructMeta, TaskMeta, ToolMeta};
@@ -169,41 +172,64 @@ pub extern "C" fn ling_rt_register_fn(
     register_native_fn(name, fn_ptr, param_count.max(0) as usize);
 }
 
-/// 运行时统一动态值（由 Arena 托管，原生机器码通过 i64 句柄操作）
+/// 运行时统一动态值（由 Arena 托管，原生机器码通过 i64 句柄操作；复合类型采用 Arc 写时复制 COW）
 #[derive(Debug, Clone, PartialEq)]
 pub enum LingVal {
     Null,
     Bool(bool),
     Int(i64),
     Float(f64),
-    Str(String),
-    List(Vec<LingVal>),
-    Map(HashMap<String, LingVal>),
+    Str(SharedStr),
+    List(SharedVec<LingVal>),
+    Map(SharedMap<String, LingVal>),
     Struct {
-        name: String,
-        fields: HashMap<String, LingVal>,
+        name: SharedStr,
+        fields: SharedMap<String, LingVal>,
     },
     Enum {
-        type_name: String,
-        variant: String,
-        fields: Vec<LingVal>,
+        type_name: SharedStr,
+        variant: SharedStr,
+        fields: SharedVec<LingVal>,
     },
     Closure {
         fn_ptr: usize,
         param_count: usize,
         has_captures: bool,
-        captures: Vec<LingVal>,
+        captures: SharedVec<LingVal>,
     },
 }
 
 impl LingVal {
+    #[inline]
+    pub fn str(s: impl Into<SharedStr>) -> Self {
+        LingVal::Str(s.into())
+    }
+
+    #[inline]
+    pub fn list(v: impl Into<SharedVec<LingVal>>) -> Self {
+        LingVal::List(v.into())
+    }
+
+    #[inline]
+    pub fn map(m: impl Into<SharedMap<String, LingVal>>) -> Self {
+        LingVal::Map(m.into())
+    }
+
+    #[inline]
+    pub fn as_str_cow(&self) -> std::borrow::Cow<'_, str> {
+        match self {
+            LingVal::Str(s) => std::borrow::Cow::Borrowed(s.as_str()),
+            other => std::borrow::Cow::Owned(other.to_display_string()),
+        }
+    }
+
     pub fn to_display_string(&self) -> String {
         match self {
             LingVal::Null => "无".into(),
             LingVal::Bool(b) => if *b { "真" } else { "假" }.into(),
             LingVal::Int(i) => i.to_string(),
             LingVal::Float(f) => f.to_string(),
-            LingVal::Str(s) => s.clone(),
+            LingVal::Str(s) => s.to_string(),
             LingVal::List(items) => {
                 let inner: Vec<String> = items.iter().map(|v| v.to_display_string()).collect();
                 format!("[{}]", inner.join(", "))
@@ -228,7 +254,7 @@ impl LingVal {
                 variant, fields, ..
             } => {
                 if fields.is_empty() {
-                    variant.clone()
+                    variant.to_string()
                 } else {
                     let inner: Vec<String> =
                         fields.iter().map(|v| v.to_display_string()).collect();
@@ -269,7 +295,7 @@ impl LingVal {
                     LingVal::Float(n.as_f64().unwrap_or(0.0))
                 }
             }
-            Value::String(s) => LingVal::Str(s.clone()),
+            Value::String(s) => LingVal::str(s.as_str()),
             Value::Array(arr) => {
                 LingVal::List(arr.iter().map(|x| LingVal::from_json(x, None)).collect())
             }
@@ -279,8 +305,8 @@ impl LingVal {
                     fields.insert(k.clone(), LingVal::from_json(val, None));
                 }
                 LingVal::Struct {
-                    name: expected_struct.unwrap_or("对象").to_string(),
-                    fields,
+                    name: SharedStr::from(expected_struct.unwrap_or("对象")),
+                    fields: SharedMap::from(fields),
                 }
             }
         }
@@ -312,10 +338,61 @@ struct ParallelJob {
     args: Vec<(Option<String>, LingVal)>,
 }
 
+// ============================================================
+// 零分配标签立即数句柄（Tagged Immediate Handles）与静态常量串驻留
+//   h == 0                        -> Null
+//   h > 0 (top2 == 00)            -> Arena 堆槽 ctx.heap[h]
+//   (h as u64) >> 62 == 2 (10)    -> 62 位有符号立即数整数（±2.3×10^18，零堆分配）
+//   h == -1                       -> Bool(false)
+//   h == -2                       -> Bool(true)
+//   h == -3                       -> Str("")
+//   h <= -4 && top2 == 11         -> 驻留静态字面量串 static_strs[-4 - h]
+// ============================================================
+
+const HANDLE_NULL: i64 = 0;
+const HANDLE_FALSE: i64 = -1;
+const HANDLE_TRUE: i64 = -2;
+const HANDLE_EMPTY_STR: i64 = -3;
+const STATIC_STR_BASE: i64 = -4;
+
+const TAG_INT_MIN: i64 = -(1i64 << 61);
+const TAG_INT_MAX: i64 = (1i64 << 61) - 1;
+const TAG_INT_BITS: u64 = 0x8000_0000_0000_0000;
+const TAG_INT_MASK: u64 = 0x3FFF_FFFF_FFFF_FFFF;
+
+#[inline(always)]
+fn try_encode_int(v: i64) -> Option<i64> {
+    if (TAG_INT_MIN..=TAG_INT_MAX).contains(&v) {
+        Some((((v as u64) & TAG_INT_MASK) | TAG_INT_BITS) as i64)
+    } else {
+        None
+    }
+}
+
+#[inline(always)]
+fn try_decode_int(h: i64) -> Option<i64> {
+    if ((h as u64) >> 62) == 2 {
+        Some((h << 2) >> 2)
+    } else {
+        None
+    }
+}
+
+#[inline(always)]
+fn try_decode_static_str_idx(h: i64) -> Option<usize> {
+    if h <= STATIC_STR_BASE && ((h as u64) >> 62) == 3 {
+        Some((STATIC_STR_BASE - h) as usize)
+    } else {
+        None
+    }
+}
+
 struct RtContext {
     module: MirModule,
     config: RuntimeConfig,
     heap: Vec<LingVal>,
+    static_strs: Vec<SharedStr>,
+    static_str_cache: HashMap<(usize, usize), i64>,
     free_slots: Vec<usize>,
     gc_scope_stack: Vec<usize>,
     gc_cycles: u64,
@@ -337,6 +414,8 @@ impl RtContext {
             module,
             config,
             heap: vec![LingVal::Null],
+            static_strs: Vec::new(),
+            static_str_cache: HashMap::new(),
             free_slots: Vec::new(),
             gc_scope_stack: Vec::new(),
             gc_cycles: 0,
@@ -353,7 +432,36 @@ impl RtContext {
         }
     }
 
+    #[inline]
+    fn intern_const_str(&mut self, ptr: *const u8, len: usize) -> i64 {
+        if len == 0 || ptr.is_null() {
+            return HANDLE_EMPTY_STR;
+        }
+        let key = (ptr as usize, len);
+        if let Some(&h) = self.static_str_cache.get(&key) {
+            return h;
+        }
+        let s = unsafe { str_from_raw(ptr, len) };
+        let idx = self.static_strs.len();
+        self.static_strs.push(SharedStr::from(s));
+        let h = STATIC_STR_BASE - (idx as i64);
+        self.static_str_cache.insert(key, h);
+        h
+    }
+
     fn alloc(&mut self, val: LingVal) -> i64 {
+        match &val {
+            LingVal::Null => return HANDLE_NULL,
+            LingVal::Bool(false) => return HANDLE_FALSE,
+            LingVal::Bool(true) => return HANDLE_TRUE,
+            LingVal::Int(i) => {
+                if let Some(h) = try_encode_int(*i) {
+                    return h;
+                }
+            }
+            LingVal::Str(s) if s.is_empty() => return HANDLE_EMPTY_STR,
+            _ => {}
+        }
         if let Some(slot) = self.free_slots.pop() {
             if slot > 0 && slot < self.heap.len() {
                 self.heap[slot] = val;
@@ -368,11 +476,52 @@ impl RtContext {
         id
     }
 
+    #[inline]
     fn get(&self, handle: i64) -> LingVal {
-        self.heap
-            .get(handle as usize)
-            .cloned()
-            .unwrap_or(LingVal::Null)
+        if handle == HANDLE_NULL {
+            return LingVal::Null;
+        }
+        if handle > 0 {
+            return self
+                .heap
+                .get(handle as usize)
+                .cloned()
+                .unwrap_or(LingVal::Null);
+        }
+        if let Some(i) = try_decode_int(handle) {
+            return LingVal::Int(i);
+        }
+        if handle == HANDLE_FALSE {
+            return LingVal::Bool(false);
+        }
+        if handle == HANDLE_TRUE {
+            return LingVal::Bool(true);
+        }
+        if handle == HANDLE_EMPTY_STR {
+            return LingVal::Str(SharedStr::new());
+        }
+        if let Some(idx) = try_decode_static_str_idx(handle) {
+            if let Some(s) = self.static_strs.get(idx) {
+                return LingVal::Str(s.clone());
+            }
+        }
+        LingVal::Null
+    }
+
+    #[inline]
+    fn get_str_ref(&self, handle: i64) -> Option<&str> {
+        if handle == HANDLE_EMPTY_STR {
+            return Some("");
+        }
+        if let Some(idx) = try_decode_static_str_idx(handle) {
+            return self.static_strs.get(idx).map(|s| s.as_str());
+        }
+        if handle > 0 {
+            if let Some(LingVal::Str(s)) = self.heap.get(handle as usize) {
+                return Some(s.as_str());
+            }
+        }
+        None
     }
 
     fn scope_enter(&mut self) -> usize {
@@ -449,6 +598,22 @@ impl RtContext {
 thread_local! {
     static RT_CTX: RefCell<Option<RtContext>> = const { RefCell::new(None) };
     static STREAM_SINK: RefCell<Option<Box<dyn FnMut(&str)>>> = RefCell::new(None);
+    static REGEX_CACHE: RefCell<HashMap<String, regex::Regex>> = RefCell::new(HashMap::new());
+}
+
+fn cached_regex(pat: &str) -> Result<regex::Regex, regex::Error> {
+    REGEX_CACHE.with(|cell| {
+        if let Some(re) = cell.borrow().get(pat) {
+            return Ok(re.clone());
+        }
+        let re = regex::Regex::new(pat)?;
+        let mut cache = cell.borrow_mut();
+        if cache.len() >= 256 {
+            cache.clear();
+        }
+        cache.insert(pat.to_string(), re.clone());
+        Ok(re)
+    })
 }
 
 /// 为当前线程注册流式增量回调（供 `ling serve` 实时推送 HTTP SSE 分片）
@@ -509,6 +674,18 @@ fn load_dotenv_if_present() {
 }
 
 pub fn alloc_value(val: LingVal) -> i64 {
+    match &val {
+        LingVal::Null => return HANDLE_NULL,
+        LingVal::Bool(false) => return HANDLE_FALSE,
+        LingVal::Bool(true) => return HANDLE_TRUE,
+        LingVal::Int(i) => {
+            if let Some(h) = try_encode_int(*i) {
+                return h;
+            }
+        }
+        LingVal::Str(s) if s.is_empty() => return HANDLE_EMPTY_STR,
+        _ => {}
+    }
     RT_CTX.with(|cell| {
         let mut guard = cell.borrow_mut();
         guard.as_mut().expect("runtime not initialized").alloc(val)
@@ -516,6 +693,23 @@ pub fn alloc_value(val: LingVal) -> i64 {
 }
 
 pub fn read_value(handle: i64) -> LingVal {
+    if handle == HANDLE_NULL {
+        return LingVal::Null;
+    }
+    if handle < 0 {
+        if let Some(i) = try_decode_int(handle) {
+            return LingVal::Int(i);
+        }
+        if handle == HANDLE_FALSE {
+            return LingVal::Bool(false);
+        }
+        if handle == HANDLE_TRUE {
+            return LingVal::Bool(true);
+        }
+        if handle == HANDLE_EMPTY_STR {
+            return LingVal::Str(SharedStr::new());
+        }
+    }
     RT_CTX.with(|cell| {
         let guard = cell.borrow();
         guard
@@ -651,7 +845,7 @@ pub extern "C" fn ling_rt_make_closure(
 ) -> i64 {
     let captures = match read_value(caps_list_h) {
         LingVal::List(items) => items,
-        _ => Vec::new(),
+        _ => SharedVec::new(),
     };
     alloc_value(LingVal::Closure {
         fn_ptr: fn_ptr as usize,
@@ -782,7 +976,11 @@ unsafe fn str_from_raw<'a>(ptr: *const u8, len: usize) -> &'a str {
 
 #[no_mangle]
 pub extern "C" fn ling_rt_const_int(v: i64) -> i64 {
-    alloc_value(LingVal::Int(v))
+    if let Some(h) = try_encode_int(v) {
+        h
+    } else {
+        alloc_value(LingVal::Int(v))
+    }
 }
 
 #[no_mangle]
@@ -792,23 +990,31 @@ pub extern "C" fn ling_rt_const_float(bits: u64) -> i64 {
 
 #[no_mangle]
 pub extern "C" fn ling_rt_const_bool(v: i64) -> i64 {
-    alloc_value(LingVal::Bool(v != 0))
+    if v != 0 { HANDLE_TRUE } else { HANDLE_FALSE }
 }
 
 #[no_mangle]
 pub extern "C" fn ling_rt_const_null() -> i64 {
-    0
+    HANDLE_NULL
 }
 
 #[no_mangle]
 pub extern "C" fn ling_rt_const_str(ptr: *const u8, len: usize) -> i64 {
-    let s = unsafe { str_from_raw(ptr, len) }.to_string();
-    alloc_value(LingVal::Str(s))
+    if len == 0 || ptr.is_null() {
+        return HANDLE_EMPTY_STR;
+    }
+    RT_CTX.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        guard
+            .as_mut()
+            .expect("runtime not initialized")
+            .intern_const_str(ptr, len)
+    })
 }
 
 #[no_mangle]
 pub extern "C" fn ling_rt_list_new() -> i64 {
-    alloc_value(LingVal::List(Vec::new()))
+    alloc_value(LingVal::List(SharedVec::new()))
 }
 
 #[no_mangle]
@@ -827,7 +1033,7 @@ pub extern "C" fn ling_rt_list_push(list_h: i64, item_h: i64) -> i64 {
 
 #[no_mangle]
 pub extern "C" fn ling_rt_map_new() -> i64 {
-    alloc_value(LingVal::Map(HashMap::new()))
+    alloc_value(LingVal::Map(SharedMap::new()))
 }
 
 #[no_mangle]
@@ -837,43 +1043,83 @@ pub extern "C" fn ling_rt_index_get(target_h: i64, idx_h: i64) -> i64 {
         let Some(ctx) = guard.as_ref() else {
             return LingVal::Null;
         };
-        let target = ctx.heap.get(target_h as usize).unwrap_or(&LingVal::Null);
-        let idx_val = ctx.heap.get(idx_h as usize).unwrap_or(&LingVal::Null);
-        match target {
-            LingVal::Map(map) => {
-                let key = idx_val.to_display_string();
-                map.get(&key).cloned().unwrap_or(LingVal::Null)
-            }
-            LingVal::Struct { fields, .. } => {
-                let key = idx_val.to_display_string();
-                fields.get(&key).cloned().unwrap_or(LingVal::Null)
-            }
-            LingVal::List(items) => match idx_val {
-                LingVal::Int(i) => {
-                    let norm = if *i < 0 { items.len() as i64 + *i } else { *i };
-                    if norm >= 0 {
-                        items.get(norm as usize).cloned().unwrap_or(LingVal::Null)
-                    } else {
-                        LingVal::Null
-                    }
-                }
-                _ => LingVal::Null,
-            },
-            LingVal::Str(s) => match idx_val {
-                LingVal::Int(i) => {
-                    let chars: Vec<char> = s.chars().collect();
-                    let norm = if *i < 0 { chars.len() as i64 + *i } else { *i };
-                    if norm >= 0 {
-                        chars
-                            .get(norm as usize)
-                            .map(|c| LingVal::Str(c.to_string()))
+        if let Some(s_str) = ctx.get_str_ref(target_h) {
+            let idx_i = try_decode_int(idx_h).or_else(|| match ctx.get(idx_h) {
+                LingVal::Int(i) => Some(i),
+                _ => None,
+            });
+            return match idx_i {
+                Some(i) => {
+                    if s_str.is_ascii() {
+                        let len = s_str.len() as i64;
+                        let norm = if i < 0 { len + i } else { i };
+                        if norm >= 0 && (norm as usize) < s_str.len() {
+                            let idx = norm as usize;
+                            LingVal::str(&s_str[idx..idx + 1])
+                        } else {
+                            LingVal::Null
+                        }
+                    } else if i >= 0 {
+                        s_str
+                            .chars()
+                            .nth(i as usize)
+                            .map(|c| LingVal::str(c.to_string()))
                             .unwrap_or(LingVal::Null)
                     } else {
-                        LingVal::Null
+                        let len = s_str.chars().count() as i64;
+                        let norm = len + i;
+                        if norm >= 0 {
+                            s_str
+                                .chars()
+                                .nth(norm as usize)
+                                .map(|c| LingVal::str(c.to_string()))
+                                .unwrap_or(LingVal::Null)
+                        } else {
+                            LingVal::Null
+                        }
                     }
                 }
-                _ => LingVal::Null,
-            },
+                None => LingVal::Null,
+            };
+        }
+        if target_h <= 0 {
+            return LingVal::Null;
+        }
+        let target = ctx.heap.get(target_h as usize).unwrap_or(&LingVal::Null);
+        match target {
+            LingVal::Map(map) => {
+                if let Some(k) = ctx.get_str_ref(idx_h) {
+                    map.get(k).cloned().unwrap_or(LingVal::Null)
+                } else {
+                    let key = ctx.get(idx_h).to_display_string();
+                    map.get(&key).cloned().unwrap_or(LingVal::Null)
+                }
+            }
+            LingVal::Struct { fields, .. } => {
+                if let Some(k) = ctx.get_str_ref(idx_h) {
+                    fields.get(k).cloned().unwrap_or(LingVal::Null)
+                } else {
+                    let key = ctx.get(idx_h).to_display_string();
+                    fields.get(&key).cloned().unwrap_or(LingVal::Null)
+                }
+            }
+            LingVal::List(items) => {
+                let idx_i = try_decode_int(idx_h).or_else(|| match ctx.get(idx_h) {
+                    LingVal::Int(i) => Some(i),
+                    _ => None,
+                });
+                match idx_i {
+                    Some(i) => {
+                        let norm = if i < 0 { items.len() as i64 + i } else { i };
+                        if norm >= 0 {
+                            items.get(norm as usize).cloned().unwrap_or(LingVal::Null)
+                        } else {
+                            LingVal::Null
+                        }
+                    }
+                    None => LingVal::Null,
+                }
+            }
             _ => LingVal::Null,
         }
     });
@@ -949,7 +1195,7 @@ pub extern "C" fn ling_rt_try_take_err() -> i64 {
             .and_then(|ctx| ctx.last_error.take())
     });
     match err {
-        Some(msg) => alloc_value(LingVal::Str(msg)),
+        Some(msg) => alloc_value(LingVal::str(msg)),
         None => 0,
     }
 }
@@ -962,10 +1208,10 @@ pub extern "C" fn ling_rt_throw(val_h: i64) {
 
 #[no_mangle]
 pub extern "C" fn ling_rt_struct_new(name_ptr: *const u8, name_len: usize) -> i64 {
-    let name = unsafe { str_from_raw(name_ptr, name_len) }.to_string();
+    let name = unsafe { str_from_raw(name_ptr, name_len) };
     alloc_value(LingVal::Struct {
-        name,
-        fields: HashMap::new(),
+        name: SharedStr::from(name),
+        fields: SharedMap::new(),
     })
 }
 
@@ -1005,10 +1251,10 @@ pub extern "C" fn ling_rt_enum_new(
     var_ptr: *const u8,
     var_len: usize,
 ) -> i64 {
-    let type_name = unsafe { str_from_raw(type_ptr, type_len) }.to_string();
-    let variant = unsafe { str_from_raw(var_ptr, var_len) }.to_string();
+    let type_name = SharedStr::from(unsafe { str_from_raw(type_ptr, type_len) });
+    let variant = SharedStr::from(unsafe { str_from_raw(var_ptr, var_len) });
     let staged = take_staged_args();
-    let fields: Vec<LingVal> = staged.into_iter().map(|(_, h)| read_value(h)).collect();
+    let fields: SharedVec<LingVal> = staged.into_iter().map(|(_, h)| read_value(h)).collect();
     alloc_value(LingVal::Enum {
         type_name,
         variant,
@@ -1077,24 +1323,24 @@ pub extern "C" fn ling_rt_call_method(
 
     // 2. 容器与文本常用内置方法语法糖（如 `文本.长度()`、`列表.追加(x)`、`文本.转大写()`）
     match (obj, method.as_str()) {
-        (LingVal::Str(s), "长度") => alloc_value(LingVal::Int(s.chars().count() as i64)),
-        (LingVal::Str(s), "转大写") => alloc_value(LingVal::Str(s.to_uppercase())),
-        (LingVal::Str(s), "转小写") => alloc_value(LingVal::Str(s.to_lowercase())),
-        (LingVal::Str(s), "去空白") => alloc_value(LingVal::Str(s.trim().to_string())),
+        (LingVal::Str(s), "长度") => alloc_value(LingVal::Int(if s.is_ascii() { s.len() } else { s.chars().count() } as i64)),
+        (LingVal::Str(s), "转大写") => alloc_value(LingVal::str(s.to_uppercase())),
+        (LingVal::Str(s), "转小写") => alloc_value(LingVal::str(s.to_lowercase())),
+        (LingVal::Str(s), "去空白") => alloc_value(LingVal::str(s.trim())),
         (LingVal::Str(s), "包含") => {
             let sub = extra_args
                 .first()
-                .map(|v| v.to_display_string())
-                .unwrap_or_default();
-            alloc_value(LingVal::Bool(s.contains(&sub)))
+                .map(|v| v.as_str_cow())
+                .unwrap_or(std::borrow::Cow::Borrowed(""));
+            alloc_value(LingVal::Bool(s.contains(sub.as_ref())))
         }
         (LingVal::Str(s), "分割") => {
             let sep = extra_args
                 .first()
-                .map(|v| v.to_display_string())
-                .unwrap_or_else(|| ",".into());
+                .map(|v| v.as_str_cow())
+                .unwrap_or(std::borrow::Cow::Borrowed(","));
             alloc_value(LingVal::List(
-                s.split(&sep).map(|x| LingVal::Str(x.to_string())).collect(),
+                s.split(sep.as_ref()).map(LingVal::str).collect(),
             ))
         }
         (LingVal::List(l), "长度") => alloc_value(LingVal::Int(l.len() as i64)),
@@ -1108,25 +1354,25 @@ pub extern "C" fn ling_rt_call_method(
         (LingVal::List(l), "拼接") => {
             let sep = extra_args
                 .first()
-                .map(|v| v.to_display_string())
-                .unwrap_or_else(|| ",".into());
+                .map(|v| v.as_str_cow())
+                .unwrap_or(std::borrow::Cow::Borrowed(","));
             let out = l
                 .iter()
                 .map(|x| x.to_display_string())
                 .collect::<Vec<_>>()
-                .join(&sep);
-            alloc_value(LingVal::Str(out))
+                .join(sep.as_ref());
+            alloc_value(LingVal::str(out))
         }
         (LingVal::Map(m), "长度") => alloc_value(LingVal::Int(m.len() as i64)),
         (LingVal::Map(m), "所有键") => {
             let mut ks: Vec<String> = m.keys().cloned().collect();
             ks.sort();
-            alloc_value(LingVal::List(ks.into_iter().map(LingVal::Str).collect()))
+            alloc_value(LingVal::List(ks.into_iter().map(LingVal::str).collect()))
         }
         (LingVal::Map(m), "所有值") => {
             let mut ks: Vec<&String> = m.keys().collect();
             ks.sort();
-            let vals: Vec<LingVal> = ks.into_iter().filter_map(|k| m.get(k).cloned()).collect();
+            let vals: SharedVec<LingVal> = ks.into_iter().filter_map(|k| m.get(k).cloned()).collect();
             alloc_value(LingVal::List(vals))
         }
         (other, m) => {
@@ -1142,6 +1388,20 @@ pub extern "C" fn ling_rt_call_method(
 
 #[no_mangle]
 pub extern "C" fn ling_rt_is_truthy(handle: i64) -> i64 {
+    if handle == HANDLE_NULL || handle == HANDLE_FALSE || handle == HANDLE_EMPTY_STR {
+        return 0;
+    }
+    if handle == HANDLE_TRUE {
+        return 1;
+    }
+    if handle < 0 {
+        if let Some(i) = try_decode_int(handle) {
+            return i64::from(i != 0);
+        }
+        if try_decode_static_str_idx(handle).is_some() {
+            return 1;
+        }
+    }
     if read_value(handle).is_truthy() {
         1
     } else {
@@ -1151,6 +1411,18 @@ pub extern "C" fn ling_rt_is_truthy(handle: i64) -> i64 {
 
 #[no_mangle]
 pub extern "C" fn ling_rt_unary(op_code: i64, src: i64) -> i64 {
+    if op_code == 1 {
+        return if ling_rt_is_truthy(src) != 0 {
+            HANDLE_FALSE
+        } else {
+            HANDLE_TRUE
+        };
+    }
+    if op_code == 0 {
+        if let Some(i) = try_decode_int(src) {
+            return ling_rt_const_int(i.wrapping_neg());
+        }
+    }
     let v = read_value(src);
     let res = match op_code {
         0 => match v {
@@ -1192,6 +1464,68 @@ pub fn bin_op_code(op: BinOp) -> i64 {
 
 #[no_mangle]
 pub extern "C" fn ling_rt_binary(op_code: i64, left: i64, right: i64) -> i64 {
+    // 零分配快路径 1：双 62 位标签整数算术与比较（无 TLS 借用、无堆分配）
+    if let (Some(a), Some(b)) = (try_decode_int(left), try_decode_int(right)) {
+        match op_code {
+            0 => return ling_rt_const_int(a.wrapping_add(b)),
+            1 => return ling_rt_const_int(a.wrapping_sub(b)),
+            2 => return ling_rt_const_int(a.wrapping_mul(b)),
+            3 => {
+                if b == 0 {
+                    record_runtime_error("除法错误：除数不能为 0".into());
+                    return HANDLE_NULL;
+                }
+                return match a.checked_div(b) {
+                    Some(q) => ling_rt_const_int(q),
+                    None => {
+                        record_runtime_error("整数除法溢出".into());
+                        HANDLE_NULL
+                    }
+                };
+            }
+            4 => return if a == b { HANDLE_TRUE } else { HANDLE_FALSE },
+            5 => return if a != b { HANDLE_TRUE } else { HANDLE_FALSE },
+            6 => return if a < b { HANDLE_TRUE } else { HANDLE_FALSE },
+            7 => return if a <= b { HANDLE_TRUE } else { HANDLE_FALSE },
+            8 => return if a > b { HANDLE_TRUE } else { HANDLE_FALSE },
+            9 => return if a >= b { HANDLE_TRUE } else { HANDLE_FALSE },
+            10 => return if a != 0 && b != 0 { HANDLE_TRUE } else { HANDLE_FALSE },
+            11 => return if a != 0 || b != 0 { HANDLE_TRUE } else { HANDLE_FALSE },
+            12 => {
+                if b == 0 {
+                    record_runtime_error("取模错误：除数不能为 0".into());
+                    return HANDLE_NULL;
+                }
+                return match a.checked_rem(b) {
+                    Some(q) => ling_rt_const_int(q),
+                    None => {
+                        record_runtime_error("整数取模溢出".into());
+                        HANDLE_NULL
+                    }
+                };
+            }
+            13 => return left,
+            _ => {}
+        }
+    }
+    // 零分配快路径 2：Null / Bool / 相同标签句柄相等比较、空合并与逻辑运算
+    if op_code == 4 || op_code == 5 {
+        if left == HANDLE_NULL || right == HANDLE_NULL {
+            let eq = left == right;
+            return if (op_code == 4) == eq { HANDLE_TRUE } else { HANDLE_FALSE };
+        }
+        if left == right && left < 0 {
+            return if op_code == 4 { HANDLE_TRUE } else { HANDLE_FALSE };
+        }
+    } else if op_code == 13 {
+        return if left == HANDLE_NULL { right } else { left };
+    } else if op_code == 10 {
+        let ok = ling_rt_is_truthy(left) != 0 && ling_rt_is_truthy(right) != 0;
+        return if ok { HANDLE_TRUE } else { HANDLE_FALSE };
+    } else if op_code == 11 {
+        let ok = ling_rt_is_truthy(left) != 0 || ling_rt_is_truthy(right) != 0;
+        return if ok { HANDLE_TRUE } else { HANDLE_FALSE };
+    }
     let l = read_value(left);
     let r = read_value(right);
     let res = match op_code {
@@ -1205,8 +1539,8 @@ pub extern "C" fn ling_rt_binary(op_code: i64, left: i64, right: i64) -> i64 {
                 merged.extend(b.iter().cloned());
                 LingVal::List(merged)
             }
-            (LingVal::Str(a), _) => LingVal::Str(format!("{}{}", a, r.to_display_string())),
-            (_, LingVal::Str(b)) => LingVal::Str(format!("{}{}", l.to_display_string(), b)),
+            (LingVal::Str(a), _) => LingVal::str(format!("{}{}", a, r.as_str_cow())),
+            (_, LingVal::Str(b)) => LingVal::str(format!("{}{}", l.as_str_cow(), b)),
             _ => LingVal::Null,
         },
         1 => match (l, r) {
@@ -1339,19 +1673,34 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
     });
     // O(1) 零克隆快路径：避免高频 长度/追加/__iter_*/删除/所有键 克隆整个大列表或大映射
     if name == "长度" {
-        let len = RT_CTX.with(|cell| {
-            let guard = cell.borrow();
-            let Some(ctx) = guard.as_ref() else {
-                return 0i64;
-            };
-            match staged.first().and_then(|&h| ctx.heap.get(h as usize)) {
-                Some(LingVal::Str(s)) => s.chars().count() as i64,
-                Some(LingVal::List(l)) => l.len() as i64,
-                Some(LingVal::Map(m)) => m.len() as i64,
-                _ => 0,
+        if let Some(&h) = staged.first() {
+            if h == HANDLE_EMPTY_STR {
+                return ling_rt_const_int(0);
             }
-        });
-        return alloc_value(LingVal::Int(len));
+            let len = RT_CTX.with(|cell| {
+                let guard = cell.borrow();
+                let Some(ctx) = guard.as_ref() else {
+                    return 0i64;
+                };
+                if let Some(s) = ctx.get_str_ref(h) {
+                    return if s.is_ascii() {
+                        s.len() as i64
+                    } else {
+                        s.chars().count() as i64
+                    };
+                }
+                if h <= 0 {
+                    return 0;
+                }
+                match ctx.heap.get(h as usize) {
+                    Some(LingVal::List(l)) => l.len() as i64,
+                    Some(LingVal::Map(m)) => m.len() as i64,
+                    _ => 0,
+                }
+            });
+            return ling_rt_const_int(len);
+        }
+        return ling_rt_const_int(0);
     }
     if name == "追加" {
         if let (Some(&list_h), Some(&item_h)) = (staged.first(), staged.get(1)) {
@@ -1401,7 +1750,7 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
                         } else {
                             Some(
                                 keys.get(idx)
-                                    .map(|k| LingVal::Str((*k).clone()))
+                                    .map(|k| LingVal::str(k.as_str()))
                                     .unwrap_or(LingVal::Null),
                             )
                         }
@@ -1452,9 +1801,9 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
                     Some(LingVal::Map(m)) => {
                         let mut ks: Vec<String> = m.keys().cloned().collect();
                         ks.sort();
-                        ks.into_iter().map(LingVal::Str).collect()
+                        ks.into_iter().map(LingVal::str).collect()
                     }
-                    _ => Vec::new(),
+                    _ => SharedVec::new(),
                 }
             });
             return alloc_value(LingVal::List(keys));
@@ -1471,11 +1820,17 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
                 .collect::<Vec<_>>()
                 .join(" ");
             println!("{}", line);
-            alloc_value(LingVal::Str(line))
+            alloc_value(LingVal::str(line))
         }
         "长度" => {
             let len = match args.first() {
-                Some(LingVal::Str(s)) => s.chars().count() as i64,
+                Some(LingVal::Str(s)) => {
+                    if s.is_ascii() {
+                        s.len() as i64
+                    } else {
+                        s.chars().count() as i64
+                    }
+                }
                 Some(LingVal::List(l)) => l.len() as i64,
                 Some(LingVal::Map(m)) => m.len() as i64,
                 _ => 0,
@@ -1483,11 +1838,12 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
             alloc_value(LingVal::Int(len))
         }
         "转文本" => {
-            let s = args
-                .first()
-                .map(|v| v.to_display_string())
-                .unwrap_or_default();
-            alloc_value(LingVal::Str(s))
+            let val = match args.first() {
+                Some(LingVal::Str(s)) => LingVal::Str(s.clone()),
+                Some(v) => LingVal::str(v.to_display_string()),
+                None => LingVal::str(""),
+            };
+            alloc_value(val)
         }
         "追加" => {
             if staged.len() >= 2 {
@@ -1499,51 +1855,69 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
         "拼接" => {
             let sep = args
                 .get(1)
-                .map(|v| v.to_display_string())
-                .unwrap_or_else(|| "\n".into());
+                .map(|v| v.as_str_cow())
+                .unwrap_or(std::borrow::Cow::Borrowed("\n"));
             let out = match args.first() {
                 Some(LingVal::List(items)) => items
                     .iter()
                     .map(|x| x.to_display_string())
                     .collect::<Vec<_>>()
-                    .join(&sep),
+                    .join(sep.as_ref()),
                 Some(other) => other.to_display_string(),
                 None => String::new(),
             };
-            alloc_value(LingVal::Str(out))
+            alloc_value(LingVal::str(out))
         }
         "包含" => {
             let ok = match (args.first(), args.get(1)) {
-                (Some(LingVal::Str(s)), Some(sub)) => s.contains(&sub.to_display_string()),
+                (Some(LingVal::Str(s)), Some(sub)) => s.contains(sub.as_str_cow().as_ref()),
                 (Some(LingVal::List(l)), Some(item)) => l.contains(item),
-                (Some(LingVal::Map(m)), Some(k)) => m.contains_key(&k.to_display_string()),
+                (Some(LingVal::Map(m)), Some(k)) => m.contains_key(k.as_str_cow().as_ref()),
                 _ => false,
             };
             alloc_value(LingVal::Bool(ok))
         }
         "分割" => {
-            let src = args.first().map(|v| v.to_display_string()).unwrap_or_default();
-            let sep = args.get(1).map(|v| v.to_display_string()).unwrap_or_else(|| ",".into());
-            let items: Vec<LingVal> = src
-                .split(&sep)
-                .map(|s| LingVal::Str(s.to_string()))
+            let src = args
+                .first()
+                .map(|v| v.as_str_cow())
+                .unwrap_or(std::borrow::Cow::Borrowed(""));
+            let sep = args
+                .get(1)
+                .map(|v| v.as_str_cow())
+                .unwrap_or(std::borrow::Cow::Borrowed(","));
+            let items: SharedVec<LingVal> = src
+                .split(sep.as_ref())
+                .map(LingVal::str)
                 .collect();
             alloc_value(LingVal::List(items))
         }
         "替换" => {
-            let src = args.first().map(|v| v.to_display_string()).unwrap_or_default();
-            let from = args.get(1).map(|v| v.to_display_string()).unwrap_or_default();
-            let to = args.get(2).map(|v| v.to_display_string()).unwrap_or_default();
-            alloc_value(LingVal::Str(src.replace(&from, &to)))
+            let src = args
+                .first()
+                .map(|v| v.as_str_cow())
+                .unwrap_or(std::borrow::Cow::Borrowed(""));
+            let from = args
+                .get(1)
+                .map(|v| v.as_str_cow())
+                .unwrap_or(std::borrow::Cow::Borrowed(""));
+            let to = args
+                .get(2)
+                .map(|v| v.as_str_cow())
+                .unwrap_or(std::borrow::Cow::Borrowed(""));
+            alloc_value(LingVal::str(src.replace(from.as_ref(), to.as_ref())))
         }
         "去空白" => {
-            let src = args.first().map(|v| v.to_display_string()).unwrap_or_default();
-            alloc_value(LingVal::Str(src.trim().to_string()))
+            let src = args
+                .first()
+                .map(|v| v.as_str_cow())
+                .unwrap_or(std::borrow::Cow::Borrowed(""));
+            alloc_value(LingVal::str(src.trim()))
         }
         "读文件" => {
             let path = args.first().map(|v| v.to_display_string()).unwrap_or_default();
             match std::fs::read_to_string(&path) {
-                Ok(c) => alloc_value(LingVal::Str(c)),
+                Ok(c) => alloc_value(LingVal::str(c)),
                 Err(e) => {
                     record_runtime_error(format!("读取文件 '{}' 失败: {}", path, e));
                     0
@@ -1552,8 +1926,11 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
         }
         "写文件" => {
             let path = args.first().map(|v| v.to_display_string()).unwrap_or_default();
-            let content = args.get(1).map(|v| v.to_display_string()).unwrap_or_default();
-            match std::fs::write(&path, &content) {
+            let content = args
+                .get(1)
+                .map(|v| v.as_str_cow())
+                .unwrap_or(std::borrow::Cow::Borrowed(""));
+            match std::fs::write(&path, content.as_ref()) {
                 Ok(()) => alloc_value(LingVal::Bool(true)),
                 Err(e) => {
                     record_runtime_error(format!("写入文件 '{}' 失败: {}", path, e));
@@ -1562,8 +1939,11 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
             }
         }
         "反序列化" => {
-            let raw = args.first().map(|v| v.to_display_string()).unwrap_or_default();
-            match serde_json::from_str::<Value>(&raw) {
+            let raw = args
+                .first()
+                .map(|v| v.as_str_cow())
+                .unwrap_or(std::borrow::Cow::Borrowed(""));
+            match serde_json::from_str::<Value>(raw.as_ref()) {
                 Ok(v) => alloc_value(LingVal::from_json(&v, None)),
                 Err(e) => {
                     record_runtime_error(format!("反序列化失败: {}", e));
@@ -1574,14 +1954,14 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
         "序列化" => {
             let val = args.first().cloned().unwrap_or(LingVal::Null);
             let s = serde_json::to_string(&ling_val_to_json(&val)).unwrap_or_default();
-            alloc_value(LingVal::Str(s))
+            alloc_value(LingVal::str(s))
         }
         "当前时间" => {
             let secs = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
-            alloc_value(LingVal::Str(secs.to_string()))
+            alloc_value(LingVal::str(secs.to_string()))
         }
         "清空会话" => {
             let key = args.first().map(|v| v.to_display_string());
@@ -1607,7 +1987,7 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
                 _ => start,
             };
             let count = end.saturating_sub(start).clamp(0, 1_000_000) as usize;
-            let items: Vec<LingVal> = (0..count).map(|k| LingVal::Int(start + k as i64)).collect();
+            let items: SharedVec<LingVal> = (0..count).map(|k| LingVal::Int(start + k as i64)).collect();
             alloc_value(LingVal::List(items))
         }
         "__iter_item" => {
@@ -1624,7 +2004,7 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
                     keys.sort();
                     alloc_value(
                         keys.get(idx)
-                            .map(|k| LingVal::Str((*k).clone()))
+                            .map(|k| LingVal::str(k.as_str()))
                             .unwrap_or(LingVal::Null),
                     )
                 }
@@ -1643,7 +2023,7 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
                     keys.sort();
                     alloc_value(
                         keys.get(idx)
-                            .map(|k| LingVal::Str((*k).clone()))
+                            .map(|k| LingVal::str(k.as_str()))
                             .unwrap_or(LingVal::Null),
                     )
                 }
@@ -1685,7 +2065,7 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
             let body = args.get(2);
             let headers = args.get(3);
             let resp_map = builtin_http_request(&method, &url, body, headers);
-            alloc_value(LingVal::Map(resp_map))
+            alloc_value(LingVal::map(resp_map))
         }
         "网络获取" => {
             let url = args.first().map(|v| v.to_display_string()).unwrap_or_default();
@@ -1693,11 +2073,11 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
             let resp = builtin_http_request("GET", &url, None, headers);
             if let Some(LingVal::Str(err)) = resp.get("错误") {
                 if !err.is_empty() {
-                    record_runtime_error(err.clone());
+                    record_runtime_error(err.to_string());
                     return 0;
                 }
             }
-            alloc_value(resp.get("正文").cloned().unwrap_or(LingVal::Str(String::new())))
+            alloc_value(resp.get("正文").cloned().unwrap_or_else(|| LingVal::str("")))
         }
         "网络提交" => {
             let url = args.first().map(|v| v.to_display_string()).unwrap_or_default();
@@ -1706,18 +2086,24 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
             let resp = builtin_http_request("POST", &url, body, headers);
             if let Some(LingVal::Str(err)) = resp.get("错误") {
                 if !err.is_empty() {
-                    record_runtime_error(err.clone());
+                    record_runtime_error(err.to_string());
                     return 0;
                 }
             }
-            alloc_value(resp.get("正文").cloned().unwrap_or(LingVal::Str(String::new())))
+            alloc_value(resp.get("正文").cloned().unwrap_or_else(|| LingVal::str("")))
         }
         // ---- v0.4 标准库：文本与正则 ----
         "正则匹配" => {
-            let text = args.first().map(|v| v.to_display_string()).unwrap_or_default();
-            let pat = args.get(1).map(|v| v.to_display_string()).unwrap_or_default();
-            match regex::Regex::new(&pat) {
-                Ok(re) => alloc_value(LingVal::Bool(re.is_match(&text))),
+            let text = args
+                .first()
+                .map(|v| v.as_str_cow())
+                .unwrap_or(std::borrow::Cow::Borrowed(""));
+            let pat = args
+                .get(1)
+                .map(|v| v.as_str_cow())
+                .unwrap_or(std::borrow::Cow::Borrowed(""));
+            match cached_regex(pat.as_ref()) {
+                Ok(re) => alloc_value(LingVal::Bool(re.is_match(text.as_ref()))),
                 Err(e) => {
                     record_runtime_error(format!("正则表达式 '{}' 无效: {}", pat, e));
                     alloc_value(LingVal::Bool(false))
@@ -1725,60 +2111,142 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
             }
         }
         "正则提取" => {
-            let text = args.first().map(|v| v.to_display_string()).unwrap_or_default();
-            let pat = args.get(1).map(|v| v.to_display_string()).unwrap_or_default();
-            match regex::Regex::new(&pat) {
+            let text = args
+                .first()
+                .map(|v| v.as_str_cow())
+                .unwrap_or(std::borrow::Cow::Borrowed(""));
+            let pat = args
+                .get(1)
+                .map(|v| v.as_str_cow())
+                .unwrap_or(std::borrow::Cow::Borrowed(""));
+            match cached_regex(pat.as_ref()) {
                 Ok(re) => {
-                    let items: Vec<LingVal> = re
-                        .captures_iter(&text)
+                    let items: SharedVec<LingVal> = re
+                        .captures_iter(text.as_ref())
                         .filter_map(|cap| {
                             cap.get(1)
                                 .or_else(|| cap.get(0))
-                                .map(|m| LingVal::Str(m.as_str().to_string()))
+                                .map(|m| LingVal::str(m.as_str()))
                         })
                         .collect();
                     alloc_value(LingVal::List(items))
                 }
                 Err(e) => {
                     record_runtime_error(format!("正则表达式 '{}' 无效: {}", pat, e));
-                    alloc_value(LingVal::List(Vec::new()))
+                    alloc_value(LingVal::List(SharedVec::new()))
                 }
             }
         }
         "截取" => {
-            let text = args.first().map(|v| v.to_display_string()).unwrap_or_default();
-            let chars: Vec<char> = text.chars().collect();
-            let len = chars.len() as i64;
+            let text_cow = args
+                .first()
+                .map(|v| v.as_str_cow())
+                .unwrap_or(std::borrow::Cow::Borrowed(""));
+            let text = text_cow.as_ref();
             let raw_start = match args.get(1) {
                 Some(LingVal::Int(i)) => *i,
                 _ => 0,
             };
-            let raw_end = match args.get(2) {
-                Some(LingVal::Int(i)) => *i,
-                _ => len,
+            let raw_end_opt = match args.get(2) {
+                Some(LingVal::Int(i)) => Some(*i),
+                _ => None,
             };
-            let s = if raw_start < 0 { (len + raw_start).max(0) } else { raw_start.min(len) } as usize;
-            let e = if raw_end < 0 { (len + raw_end).max(0) } else { raw_end.min(len) } as usize;
-            let out: String = if s <= e { chars[s..e].iter().collect() } else { String::new() };
-            alloc_value(LingVal::Str(out))
+            let out: &str = if text.is_ascii() {
+                let len = text.len() as i64;
+                let s = if raw_start < 0 {
+                    (len + raw_start).max(0)
+                } else {
+                    raw_start.min(len)
+                } as usize;
+                let e = match raw_end_opt {
+                    Some(re) if re < 0 => (len + re).max(0) as usize,
+                    Some(re) => re.min(len) as usize,
+                    None => text.len(),
+                };
+                if s <= e { &text[s..e] } else { "" }
+            } else {
+                let need_len = raw_start < 0 || matches!(raw_end_opt, Some(re) if re < 0);
+                let (s_idx, e_opt) = if need_len {
+                    let len = text.chars().count() as i64;
+                    let s = if raw_start < 0 {
+                        (len + raw_start).max(0)
+                    } else {
+                        raw_start.min(len)
+                    } as usize;
+                    let e = match raw_end_opt {
+                        Some(re) if re < 0 => (len + re).max(0) as usize,
+                        Some(re) => re.min(len) as usize,
+                        None => len as usize,
+                    };
+                    (s, Some(e))
+                } else {
+                    (raw_start as usize, raw_end_opt.map(|re| re as usize))
+                };
+                if matches!(e_opt, Some(e) if e <= s_idx) {
+                    ""
+                } else {
+                    let mut start_byte = text.len();
+                    let mut end_byte = text.len();
+                    let mut found_start = false;
+                    for (ci, (bi, _)) in text.char_indices().enumerate() {
+                        if ci == s_idx {
+                            start_byte = bi;
+                            found_start = true;
+                            if e_opt.is_none() {
+                                break;
+                            }
+                        }
+                        if let Some(e) = e_opt {
+                            if ci == e {
+                                end_byte = bi;
+                                break;
+                            }
+                        }
+                    }
+                    if found_start && start_byte <= end_byte {
+                        &text[start_byte..end_byte]
+                    } else {
+                        ""
+                    }
+                }
+            };
+            alloc_value(LingVal::str(out))
         }
         "转大写" => {
-            let s = args.first().map(|v| v.to_display_string()).unwrap_or_default();
-            alloc_value(LingVal::Str(s.to_uppercase()))
+            let s = args
+                .first()
+                .map(|v| v.as_str_cow())
+                .unwrap_or(std::borrow::Cow::Borrowed(""));
+            alloc_value(LingVal::str(s.to_uppercase()))
         }
         "转小写" => {
-            let s = args.first().map(|v| v.to_display_string()).unwrap_or_default();
-            alloc_value(LingVal::Str(s.to_lowercase()))
+            let s = args
+                .first()
+                .map(|v| v.as_str_cow())
+                .unwrap_or(std::borrow::Cow::Borrowed(""));
+            alloc_value(LingVal::str(s.to_lowercase()))
         }
         "开头是" => {
-            let s = args.first().map(|v| v.to_display_string()).unwrap_or_default();
-            let pre = args.get(1).map(|v| v.to_display_string()).unwrap_or_default();
-            alloc_value(LingVal::Bool(s.starts_with(&pre)))
+            let s = args
+                .first()
+                .map(|v| v.as_str_cow())
+                .unwrap_or(std::borrow::Cow::Borrowed(""));
+            let pre = args
+                .get(1)
+                .map(|v| v.as_str_cow())
+                .unwrap_or(std::borrow::Cow::Borrowed(""));
+            alloc_value(LingVal::Bool(s.starts_with(pre.as_ref())))
         }
         "结尾是" => {
-            let s = args.first().map(|v| v.to_display_string()).unwrap_or_default();
-            let suf = args.get(1).map(|v| v.to_display_string()).unwrap_or_default();
-            alloc_value(LingVal::Bool(s.ends_with(&suf)))
+            let s = args
+                .first()
+                .map(|v| v.as_str_cow())
+                .unwrap_or(std::borrow::Cow::Borrowed(""));
+            let suf = args
+                .get(1)
+                .map(|v| v.as_str_cow())
+                .unwrap_or(std::borrow::Cow::Borrowed(""));
+            alloc_value(LingVal::Bool(s.ends_with(suf.as_ref())))
         }
         "转整数" => match args.first() {
             Some(LingVal::Int(i)) => alloc_value(LingVal::Int(*i)),
@@ -1851,7 +2319,7 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
             let desc = args.get(1).map(|v| v.is_truthy()).unwrap_or(false);
             let mut items = match args.first() {
                 Some(LingVal::List(l)) => l.clone(),
-                _ => Vec::new(),
+                _ => SharedVec::new(),
             };
             items.sort_by(|a, b| {
                 let ord = compare_num(a, b)
@@ -1869,12 +2337,12 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
                     }
                 }
             }
-            alloc_value(LingVal::List(out))
+            alloc_value(LingVal::list(out))
         }
         "切片" => {
             let items = match args.first() {
                 Some(LingVal::List(l)) => l,
-                _ => return alloc_value(LingVal::List(Vec::new())),
+                _ => return alloc_value(LingVal::List(SharedVec::new())),
             };
             let len = items.len() as i64;
             let raw_start = match args.get(1) {
@@ -1888,24 +2356,24 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
             let s = if raw_start < 0 { (len + raw_start).max(0) } else { raw_start.min(len) } as usize;
             let e = if raw_end < 0 { (len + raw_end).max(0) } else { raw_end.min(len) } as usize;
             let out = if s <= e { items[s..e].to_vec() } else { Vec::new() };
-            alloc_value(LingVal::List(out))
+            alloc_value(LingVal::list(out))
         }
         "所有键" => match args.first() {
             Some(LingVal::Map(m)) => {
                 let mut keys: Vec<String> = m.keys().cloned().collect();
                 keys.sort();
-                alloc_value(LingVal::List(keys.into_iter().map(LingVal::Str).collect()))
+                alloc_value(LingVal::List(keys.into_iter().map(LingVal::str).collect()))
             }
-            _ => alloc_value(LingVal::List(Vec::new())),
+            _ => alloc_value(LingVal::List(SharedVec::new())),
         },
         "所有值" => match args.first() {
             Some(LingVal::Map(m)) => {
                 let mut keys: Vec<&String> = m.keys().collect();
                 keys.sort();
-                let vals: Vec<LingVal> = keys.into_iter().filter_map(|k| m.get(k).cloned()).collect();
+                let vals: SharedVec<LingVal> = keys.into_iter().filter_map(|k| m.get(k).cloned()).collect();
                 alloc_value(LingVal::List(vals))
             }
-            _ => alloc_value(LingVal::List(Vec::new())),
+            _ => alloc_value(LingVal::List(SharedVec::new())),
         },
         "合并" => match (args.first(), args.get(1)) {
             (Some(LingVal::List(a)), Some(LingVal::List(b))) => {
@@ -1995,7 +2463,7 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
                 alloc_value(LingVal::Float(f))
             }
         }
-        "唯一标识" => alloc_value(LingVal::Str(generate_uuid_v4())),
+        "唯一标识" => alloc_value(LingVal::str(generate_uuid_v4())),
         "休眠" => {
             let ms = match args.first() {
                 Some(LingVal::Int(i)) if *i > 0 => *i as u64,
@@ -2020,11 +2488,11 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
                         .filter_map(|e| e.file_name().into_string().ok())
                         .collect();
                     names.sort();
-                    alloc_value(LingVal::List(names.into_iter().map(LingVal::Str).collect()))
+                    alloc_value(LingVal::List(names.into_iter().map(LingVal::str).collect()))
                 }
                 Err(e) => {
                     record_runtime_error(format!("读取目录 '{}' 失败: {}", dir, e));
-                    alloc_value(LingVal::List(Vec::new()))
+                    alloc_value(LingVal::List(SharedVec::new()))
                 }
             }
         }
@@ -2096,7 +2564,7 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
                 _ => 80,
             };
             let chunks = rag::chunk_text(&text, chunk_size, overlap);
-            alloc_value(LingVal::List(chunks.into_iter().map(LingVal::Str).collect()))
+            alloc_value(LingVal::List(chunks.into_iter().map(LingVal::str).collect()))
         }
         "建知识库" => {
             let name = args
@@ -2111,10 +2579,10 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
                 }
             });
             match rag::kb_create(&name, path_opt.as_deref()) {
-                Ok(n) => alloc_value(LingVal::Str(n)),
+                Ok(n) => alloc_value(LingVal::str(n)),
                 Err(e) => {
                     record_runtime_error(e);
-                    alloc_value(LingVal::Str(String::new()))
+                    alloc_value(LingVal::str(""))
                 }
             }
         }
@@ -2158,11 +2626,11 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
             });
             match rag::kb_search(&kb_name, &query, top_k, &module_snap, &config) {
                 Ok(items) => alloc_value(LingVal::List(
-                    items.into_iter().map(LingVal::Map).collect(),
+                    items.into_iter().map(LingVal::map).collect(),
                 )),
                 Err(e) => {
                     record_runtime_error(e);
-                    alloc_value(LingVal::List(Vec::new()))
+                    alloc_value(LingVal::List(SharedVec::new()))
                 }
             }
         }
@@ -2178,11 +2646,11 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
             let endpoint = args.first().map(|v| v.to_display_string()).unwrap_or_default();
             match mcp::mcp_list_tools(&endpoint) {
                 Ok(tools) => alloc_value(LingVal::List(
-                    tools.into_iter().map(LingVal::Map).collect(),
+                    tools.into_iter().map(LingVal::map).collect(),
                 )),
                 Err(e) => {
                     record_runtime_error(e);
-                    alloc_value(LingVal::List(Vec::new()))
+                    alloc_value(LingVal::List(SharedVec::new()))
                 }
             }
         }
@@ -2194,10 +2662,10 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
                 .map(ling_val_to_json)
                 .unwrap_or_else(|| json!({}));
             match mcp::mcp_call_tool(&endpoint, &tool_name, &params_val) {
-                Ok(out) => alloc_value(LingVal::Str(out)),
+                Ok(out) => alloc_value(LingVal::str(out)),
                 Err(e) => {
                     record_runtime_error(e);
-                    alloc_value(LingVal::Str(String::new()))
+                    alloc_value(LingVal::str(""))
                 }
             }
         }
@@ -2248,7 +2716,7 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
         }
         "取文本" => {
             let id = args.first().map(|v| v.to_display_string()).unwrap_or_default();
-            alloc_value(LingVal::Str(gui::get_text(&id)))
+            alloc_value(LingVal::str(gui::get_text(&id)))
         }
         "设样式" => {
             let id = args.first().map(|v| v.to_display_string()).unwrap_or_default();
@@ -2358,12 +2826,12 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
         "选文件" => {
             let title = args.first().map(|v| v.to_display_string()).unwrap_or_default();
             let filter = args.get(1).map(|v| v.to_display_string()).unwrap_or_default();
-            alloc_value(LingVal::Str(gui::open_file_dialog(&title, &filter)))
+            alloc_value(LingVal::str(gui::open_file_dialog(&title, &filter)))
         }
         "选保存文件" => {
             let title = args.first().map(|v| v.to_display_string()).unwrap_or_default();
             let def_name = args.get(1).map(|v| v.to_display_string()).unwrap_or_default();
-            alloc_value(LingVal::Str(gui::save_file_dialog(&title, &def_name)))
+            alloc_value(LingVal::str(gui::save_file_dialog(&title, &def_name)))
         }
         "关窗口" => alloc_value(LingVal::Bool(gui::close_window())),
         "异步执行" => {
@@ -2388,7 +2856,7 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
             if let Some(stripped) = line.strip_prefix('\u{feff}') {
                 line = stripped.to_string();
             }
-            alloc_value(LingVal::Str(line))
+            alloc_value(LingVal::str(line))
         }
         // ==================== 零依赖内置 SQL 关系型数据库 ====================
         "开数据库" => {
@@ -2397,10 +2865,10 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
                 .map(|v| v.to_display_string())
                 .unwrap_or_else(|| ":memory:".to_string());
             match db::db_open(&path) {
-                Ok(h) => alloc_value(LingVal::Str(h)),
+                Ok(h) => alloc_value(LingVal::str(h)),
                 Err(e) => {
                     record_runtime_error(e);
-                    alloc_value(LingVal::Str(String::new()))
+                    alloc_value(LingVal::str(""))
                 }
             }
         }
@@ -2428,21 +2896,21 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
             };
             match db::db_query(&handle, &sql, &params) {
                 Ok(rows) => {
-                    let list: Vec<LingVal> = rows
+                    let list: SharedVec<LingVal> = rows
                         .into_iter()
                         .map(|r| {
                             let m: HashMap<String, LingVal> = r
                                 .into_iter()
-                                .map(|(k, v)| (k, LingVal::Str(v)))
+                                .map(|(k, v)| (k, LingVal::str(v)))
                                 .collect();
-                            LingVal::Map(m)
+                            LingVal::map(m)
                         })
                         .collect();
                     alloc_value(LingVal::List(list))
                 }
                 Err(e) => {
                     record_runtime_error(e);
-                    alloc_value(LingVal::List(Vec::new()))
+                    alloc_value(LingVal::List(SharedVec::new()))
                 }
             }
         }
@@ -2454,7 +2922,7 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
         "过滤" => {
             let items = match args.first() {
                 Some(LingVal::List(l)) => l.clone(),
-                _ => Vec::new(),
+                _ => SharedVec::new(),
             };
             let func = args.get(1).cloned().unwrap_or(LingVal::Null);
             let mut out = Vec::new();
@@ -2468,12 +2936,12 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
                     }
                 }
             }
-            alloc_value(LingVal::List(out))
+            alloc_value(LingVal::list(out))
         }
         "变换" => {
             let items = match args.first() {
                 Some(LingVal::List(l)) => l.clone(),
-                _ => Vec::new(),
+                _ => SharedVec::new(),
             };
             let func = args.get(1).cloned().unwrap_or(LingVal::Null);
             let mut out = Vec::with_capacity(items.len());
@@ -2486,12 +2954,12 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
                     }
                 }
             }
-            alloc_value(LingVal::List(out))
+            alloc_value(LingVal::list(out))
         }
         "归约" => {
             let items = match args.first() {
                 Some(LingVal::List(l)) => l.clone(),
-                _ => Vec::new(),
+                _ => SharedVec::new(),
             };
             let mut acc = args.get(1).cloned().unwrap_or(LingVal::Null);
             let func = args.get(2).cloned().unwrap_or(LingVal::Null);
@@ -2509,7 +2977,7 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
         "任一" => {
             let items = match args.first() {
                 Some(LingVal::List(l)) => l.clone(),
-                _ => Vec::new(),
+                _ => SharedVec::new(),
             };
             let func = args.get(1).cloned().unwrap_or(LingVal::Null);
             let mut matched = false;
@@ -2531,7 +2999,7 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
         "全部" => {
             let items = match args.first() {
                 Some(LingVal::List(l)) => l.clone(),
-                _ => Vec::new(),
+                _ => SharedVec::new(),
             };
             let func = args.get(1).cloned().unwrap_or(LingVal::Null);
             let mut all_ok = true;
@@ -2591,9 +3059,9 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
                 .get(2)
                 .map(|v| v.to_display_string())
                 .unwrap_or_else(|| "整数".to_string());
-            let call_args: Vec<LingVal> = match args.get(3) {
-                Some(LingVal::List(l)) => l.clone(),
-                _ => Vec::new(),
+            let call_args: &[LingVal] = match args.get(3) {
+                Some(LingVal::List(l)) => l.as_slice(),
+                _ => &[],
             };
             let arg_tys: Option<Vec<String>> = match args.get(4) {
                 Some(LingVal::List(l)) => {
@@ -2601,7 +3069,7 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
                 }
                 _ => None,
             };
-            match ffi::ffi_call_library(&lib_val, &sym, &ret_ty, &call_args, arg_tys.as_deref()) {
+            match ffi::ffi_call_library(&lib_val, &sym, &ret_ty, call_args, arg_tys.as_deref()) {
                 Ok(val) => alloc_value(val),
                 Err(e) => {
                     record_runtime_error(e);
@@ -2618,9 +3086,9 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
                 .get(1)
                 .map(|v| v.to_display_string())
                 .unwrap_or_else(|| "整数".to_string());
-            let call_args: Vec<LingVal> = match args.get(2) {
-                Some(LingVal::List(l)) => l.clone(),
-                _ => Vec::new(),
+            let call_args: &[LingVal] = match args.get(2) {
+                Some(LingVal::List(l)) => l.as_slice(),
+                _ => &[],
             };
             let arg_tys: Option<Vec<String>> = match args.get(3) {
                 Some(LingVal::List(l)) => {
@@ -2628,7 +3096,7 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
                 }
                 _ => None,
             };
-            match ffi::ffi_call_ptr(addr, &ret_ty, &call_args, arg_tys.as_deref()) {
+            match ffi::ffi_call_ptr(addr, &ret_ty, call_args, arg_tys.as_deref()) {
                 Ok(val) => alloc_value(val),
                 Err(e) => {
                     record_runtime_error(e);
@@ -2661,10 +3129,10 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
             let is_wide = args.get(1).is_some_and(|v| v.is_truthy());
             let max_bytes = as_int(args.get(2), 4096).max(1) as usize;
             match ffi::mem_read_text(addr, is_wide, max_bytes) {
-                Ok(s) => alloc_value(LingVal::Str(s)),
+                Ok(s) => alloc_value(LingVal::str(s)),
                 Err(e) => {
                     record_runtime_error(e);
-                    alloc_value(LingVal::Str(String::new()))
+                    alloc_value(LingVal::str(""))
                 }
             }
         }
@@ -2737,17 +3205,17 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
                     .map(|ctx| ctx.gc_collect())
                     .unwrap_or_default()
             });
-            alloc_value(LingVal::Map(stats))
+            alloc_value(LingVal::map(stats))
         }
         "内存统计" => {
             let stats = get_gc_stats();
-            alloc_value(LingVal::Map(stats))
+            alloc_value(LingVal::map(stats))
         }
         // ==================== v0.7 原生并发任务与安全通道 ====================
         "启动任务" => {
             let callee = args.first().cloned().unwrap_or(LingVal::Null);
-            let task_args = match args.get(1) {
-                Some(LingVal::List(l)) => l.clone(),
+            let task_args: Vec<LingVal> = match args.get(1) {
+                Some(LingVal::List(l)) => l.as_slice().to_vec(),
                 Some(other) => vec![other.clone()],
                 None => Vec::new(),
             };
@@ -2814,6 +3282,17 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
                 _ => 0,
             };
             alloc_value(LingVal::Bool(conc::channel_close(id)))
+        }
+        "取命令行参数" => {
+            let list: Vec<LingVal> = std::env::args().map(LingVal::str).collect();
+            alloc_value(LingVal::list(list))
+        }
+        "原生退出" => {
+            let code = match args.first() {
+                Some(LingVal::Int(i)) => *i as i32,
+                _ => 0,
+            };
+            std::process::exit(code);
         }
         _ => 0,
     }
@@ -2883,7 +3362,7 @@ fn builtin_http_request(
 
     let payload_opt: Option<String> = match body {
         None | Some(LingVal::Null) => None,
-        Some(LingVal::Str(s)) => Some(s.clone()),
+        Some(LingVal::Str(s)) => Some(s.to_string()),
         Some(other) => {
             if !has_content_type {
                 cmd.args(["-H", "Content-Type: application/json"]);
@@ -2909,31 +3388,31 @@ fn builtin_http_request(
                 Ok(output) => {
                     if !output.status.success() {
                         let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
-                        out.insert("状态码".into(), LingVal::Str("0".into()));
-                        out.insert("正文".into(), LingVal::Str(String::new()));
-                        out.insert("错误".into(), LingVal::Str(format!("HTTP 请求失败: {}", err)));
+                        out.insert("状态码".into(), LingVal::str("0"));
+                        out.insert("正文".into(), LingVal::str(""));
+                        out.insert("错误".into(), LingVal::str(format!("HTTP 请求失败: {}", err)));
                     } else {
                         let raw = String::from_utf8_lossy(&output.stdout).to_string();
                         let (body_str, code_str) = match raw.rsplit_once(marker) {
                             Some((b, c)) => (b.to_string(), c.trim().to_string()),
                             None => (raw, "200".into()),
                         };
-                        out.insert("状态码".into(), LingVal::Str(code_str));
-                        out.insert("正文".into(), LingVal::Str(body_str));
-                        out.insert("错误".into(), LingVal::Str(String::new()));
+                        out.insert("状态码".into(), LingVal::str(code_str));
+                        out.insert("正文".into(), LingVal::str(body_str));
+                        out.insert("错误".into(), LingVal::str(""));
                     }
                 }
                 Err(e) => {
-                    out.insert("状态码".into(), LingVal::Str("0".into()));
-                    out.insert("正文".into(), LingVal::Str(String::new()));
-                    out.insert("错误".into(), LingVal::Str(format!("等待 curl 失败: {}", e)));
+                    out.insert("状态码".into(), LingVal::str("0"));
+                    out.insert("正文".into(), LingVal::str(""));
+                    out.insert("错误".into(), LingVal::str(format!("等待 curl 失败: {}", e)));
                 }
             }
         }
         Err(e) => {
-            out.insert("状态码".into(), LingVal::Str("0".into()));
-            out.insert("正文".into(), LingVal::Str(String::new()));
-            out.insert("错误".into(), LingVal::Str(format!("启动 curl 失败: {}", e)));
+            out.insert("状态码".into(), LingVal::str("0"));
+            out.insert("正文".into(), LingVal::str(""));
+            out.insert("错误".into(), LingVal::str(format!("启动 curl 失败: {}", e)));
         }
     }
     out
@@ -3144,9 +3623,9 @@ pub extern "C" fn ling_rt_par_map(
                 .map(|k| {
                     let v = m.get(&k).cloned().unwrap_or(LingVal::Null);
                     if has_kv != 0 {
-                        (LingVal::Str(k), v)
+                        (LingVal::str(k), v)
                     } else {
-                        (LingVal::Str(k), LingVal::Null)
+                        (LingVal::str(k), LingVal::Null)
                     }
                 })
                 .collect()
@@ -3155,7 +3634,7 @@ pub extern "C" fn ling_rt_par_map(
     };
 
     if items.is_empty() {
-        return alloc_value(LingVal::List(Vec::new()));
+        return alloc_value(LingVal::List(SharedVec::new()));
     }
 
     let limit = match conc_val {
@@ -3246,7 +3725,7 @@ pub extern "C" fn ling_rt_par_map(
         );
     }
 
-    alloc_value(LingVal::List(final_list))
+    alloc_value(LingVal::list(final_list))
 }
 
 #[no_mangle]
@@ -3382,7 +3861,7 @@ fn execute_tool_sync(
                     .collect::<Vec<_>>()
                     .join(", ")
             );
-            return (LingVal::Str(summary), elapsed);
+            return (LingVal::str(summary), elapsed);
         }
         eprintln!(
             "[运行时错误] 工具 '{}' 指向的外部脚本 '{}' 不存在",
@@ -3537,11 +4016,11 @@ fn parse_tool_output(
                         "[运行时警告] 工具 '{}' 输出未能按目标类型解析（{}），已回退为原始文本",
                         tool.name, e
                     );
-                    LingVal::Str(raw_out.to_string())
+                    LingVal::str(raw_out)
                 }
             }
         }
-        _ => LingVal::Str(raw_out.to_string()),
+        _ => LingVal::str(raw_out),
     };
 
     if trace {
@@ -3562,7 +4041,7 @@ fn ling_val_to_json(val: &LingVal) -> Value {
         LingVal::Bool(b) => Value::Bool(*b),
         LingVal::Int(i) => json!(i),
         LingVal::Float(f) => json!(f),
-        LingVal::Str(s) => Value::String(s.clone()),
+        LingVal::Str(s) => Value::String(s.to_string()),
         LingVal::List(items) => Value::Array(items.iter().map(ling_val_to_json).collect()),
         LingVal::Map(map) => {
             let mut m = Map::new();
@@ -3584,8 +4063,8 @@ fn ling_val_to_json(val: &LingVal) -> Value {
             fields,
         } => {
             let mut m = Map::new();
-            m.insert("__枚举".into(), Value::String(type_name.clone()));
-            m.insert("变体".into(), Value::String(variant.clone()));
+            m.insert("__枚举".into(), Value::String(type_name.to_string()));
+            m.insert("变体".into(), Value::String(variant.to_string()));
             m.insert(
                 "载荷".into(),
                 Value::Array(fields.iter().map(ling_val_to_json).collect()),
@@ -3991,7 +4470,7 @@ fn build_openai_tools_schema(
 
 fn json_to_tool_args(args_str: &str) -> Vec<(Option<String>, LingVal)> {
     let Ok(val) = serde_json::from_str::<Value>(args_str) else {
-        return vec![(None, LingVal::Str(args_str.to_string()))];
+        return vec![(None, LingVal::str(args_str))];
     };
     if let Some(obj) = val.as_object() {
         obj.iter()
@@ -4687,7 +5166,7 @@ fn invoke_aot_once(entry_fn: *const u8, param_count: i64, cli_args: &[String]) -
             } else if let Ok(f) = a.parse::<f64>() {
                 alloc_value(LingVal::Float(f))
             } else {
-                alloc_value(LingVal::Str(a.clone()))
+                alloc_value(LingVal::str(a.as_str()))
             }
         })
         .collect();
@@ -4760,7 +5239,7 @@ mod gc_tests {
         for round in 0..2000 {
             let mark = gc_scope_enter();
             for j in 0..50 {
-                let _ = alloc_value(LingVal::Str(format!("req-{}-{}", round, j)));
+                let _ = alloc_value(LingVal::str(format!("req-{}-{}", round, j)));
             }
             let reclaimed = gc_scope_leave(mark);
             assert_eq!(reclaimed, 50);

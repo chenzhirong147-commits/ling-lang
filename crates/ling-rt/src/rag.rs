@@ -512,10 +512,10 @@ pub fn kb_search(
     let mut results = Vec::new();
     for (score, entry) in scored.into_iter().take(k) {
         let mut item = HashMap::new();
-        item.insert("内容".into(), LingVal::Str(entry.content.clone()));
-        item.insert("分数".into(), LingVal::Str(format!("{:.4}", score)));
-        item.insert("标签".into(), LingVal::Str(entry.tag.clone()));
-        item.insert("编号".into(), LingVal::Str(entry.id.to_string()));
+        item.insert("内容".into(), LingVal::str(entry.content.as_str()));
+        item.insert("分数".into(), LingVal::str(format!("{:.4}", score)));
+        item.insert("标签".into(), LingVal::str(entry.tag.as_str()));
+        item.insert("编号".into(), LingVal::str(entry.id.to_string()));
         results.push(item);
     }
 
@@ -600,7 +600,7 @@ mod tests {
         kb_create(kb_name, None).unwrap();
         let total = kb_add(
             kb_name,
-            &LingVal::List(chunks.into_iter().map(LingVal::Str).collect()),
+            &LingVal::List(chunks.into_iter().map(LingVal::str).collect()),
             Some("手册"),
             &m,
             &cfg,

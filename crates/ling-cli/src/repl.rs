@@ -378,7 +378,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             s.eval_input("测原地变更（）").unwrap(),
-            Some(LingVal::List(vec![
+            Some(LingVal::list(vec![
                 LingVal::Int(15),
                 LingVal::Int(16),
                 LingVal::Int(20),

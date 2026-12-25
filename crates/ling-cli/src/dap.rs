@@ -391,7 +391,7 @@ impl<'a, R: BufRead, W: Write> DapSession<'a, R, W> {
                 }
             }
         }
-        LingVal::Str(format!("<无法求值: {}>", trimmed))
+        LingVal::str(format!("<无法求值: {}>", trimmed))
     }
 
     fn call_flow(&mut self, name: &str, args: Vec<LingVal>) -> LingVal {
@@ -548,7 +548,7 @@ impl<'a, R: BufRead, W: Write> DapSession<'a, R, W> {
                             .collect(),
                         LingVal::Map(m) => m
                             .into_iter()
-                            .map(|(k, v)| (LingVal::Str(k), Some(v)))
+                            .map(|(k, v)| (LingVal::str(k), Some(v)))
                             .collect(),
                         _ => Vec::new(),
                     };
@@ -615,7 +615,7 @@ impl<'a, R: BufRead, W: Write> DapSession<'a, R, W> {
                     FlowSignal::None => {}
                     FlowSignal::Throw(err) => {
                         if let Some(top) = self.frames.last_mut() {
-                            top.locals.insert(err_var.clone(), LingVal::Str(err));
+                            top.locals.insert(err_var.clone(), LingVal::str(err));
                         }
                         let s = self.exec_stmts(catch_body);
                         if !matches!(s, FlowSignal::None) {
@@ -690,7 +690,7 @@ impl<'a, R: BufRead, W: Write> DapSession<'a, R, W> {
             ExprKind::Float(f) => LingVal::Float(*f),
             ExprKind::Bool(b) => LingVal::Bool(*b),
             ExprKind::Null => LingVal::Null,
-            ExprKind::String(s) => LingVal::Str(s.clone()),
+            ExprKind::String(s) => LingVal::str(s.as_str()),
             ExprKind::Ident(n) => {
                 if let Some(top) = self.frames.last() {
                     if let Some(v) = top.locals.get(n) {
@@ -699,9 +699,9 @@ impl<'a, R: BufRead, W: Write> DapSession<'a, R, W> {
                 }
                 if let Some(tname) = self.enum_variants.get(n) {
                     return LingVal::Enum {
-                        type_name: tname.clone(),
-                        variant: n.clone(),
-                        fields: Vec::new(),
+                        type_name: tname.as_str().into(),
+                        variant: n.as_str().into(),
+                        fields: Default::default(),
                     };
                 }
                 LingVal::Null
@@ -716,7 +716,7 @@ impl<'a, R: BufRead, W: Write> DapSession<'a, R, W> {
                     let vv = self.eval_expr(v);
                     m.insert(kv, vv);
                 }
-                LingVal::Map(m)
+                LingVal::map(m)
             }
             ExprKind::StructInit { name, fields } => {
                 let mut map = HashMap::new();
@@ -724,8 +724,8 @@ impl<'a, R: BufRead, W: Write> DapSession<'a, R, W> {
                     map.insert(k.clone(), self.eval_expr(v));
                 }
                 LingVal::Struct {
-                    name: name.clone(),
-                    fields: map,
+                    name: name.as_str().into(),
+                    fields: map.into(),
                 }
             }
             ExprKind::Range { start, end } => {
@@ -745,9 +745,9 @@ impl<'a, R: BufRead, W: Write> DapSession<'a, R, W> {
                     let qual = format!("{}.{}", e, field);
                     if let Some(tname) = self.enum_variants.get(&qual) {
                         return LingVal::Enum {
-                            type_name: tname.clone(),
-                            variant: field.clone(),
-                            fields: Vec::new(),
+                            type_name: tname.as_str().into(),
+                            variant: field.as_str().into(),
+                            fields: Default::default(),
                         };
                     }
                 }
@@ -853,7 +853,7 @@ impl<'a, R: BufRead, W: Write> DapSession<'a, R, W> {
             _ => None,
         };
         if let Some(tn) = tname {
-            if let Some(mdecl) = self.methods.get(&(tn, method.to_string())).cloned() {
+            if let Some(mdecl) = self.methods.get(&(tn.to_string(), method.to_string())).cloned() {
                 let mut full = Vec::with_capacity(1 + args.len());
                 full.push(obj);
                 full.extend(args);
@@ -862,8 +862,8 @@ impl<'a, R: BufRead, W: Write> DapSession<'a, R, W> {
         }
         match (obj, method) {
             (LingVal::Str(s), "长度") => LingVal::Int(s.chars().count() as i64),
-            (LingVal::Str(s), "转大写") => LingVal::Str(s.to_uppercase()),
-            (LingVal::Str(s), "转小写") => LingVal::Str(s.to_lowercase()),
+            (LingVal::Str(s), "转大写") => LingVal::str(s.to_uppercase()),
+            (LingVal::Str(s), "转小写") => LingVal::str(s.to_lowercase()),
             (LingVal::List(l), "长度") => LingVal::Int(l.len() as i64),
             _ => LingVal::Null,
         }
@@ -877,9 +877,9 @@ impl<'a, R: BufRead, W: Write> DapSession<'a, R, W> {
                 .unwrap_or(callee)
                 .to_string();
             return LingVal::Enum {
-                type_name: tname,
-                variant: short,
-                fields: args,
+                type_name: tname.into(),
+                variant: short.into(),
+                fields: args.into(),
             };
         }
         if let Some((recv, method)) = callee.split_once('.') {
@@ -898,9 +898,9 @@ impl<'a, R: BufRead, W: Write> DapSession<'a, R, W> {
                     .collect::<Vec<_>>()
                     .join(" ");
                 self.send_output(&msg);
-                LingVal::Str(msg)
+                LingVal::str(msg)
             }
-            "转文本" => LingVal::Str(
+            "转文本" => LingVal::str(
                 args.first()
                     .map(|v| v.to_display_string())
                     .unwrap_or_default(),
@@ -923,8 +923,8 @@ fn eval_binary_val(op: BinOp, l: LingVal, r: LingVal) -> LingVal {
             (LingVal::Float(a), LingVal::Float(b)) => LingVal::Float(a + b),
             (LingVal::Int(a), LingVal::Float(b)) => LingVal::Float(a as f64 + b),
             (LingVal::Float(a), LingVal::Int(b)) => LingVal::Float(a + b as f64),
-            (LingVal::Str(a), b) => LingVal::Str(format!("{}{}", a, b.to_display_string())),
-            (a, LingVal::Str(b)) => LingVal::Str(format!("{}{}", a.to_display_string(), b)),
+            (LingVal::Str(a), b) => LingVal::str(format!("{}{}", a, b.to_display_string())),
+            (a, LingVal::Str(b)) => LingVal::str(format!("{}{}", a.to_display_string(), b)),
             _ => LingVal::Null,
         },
         BinOp::Sub => match (l, r) {
@@ -1089,7 +1089,7 @@ pub fn run_dap_loop<R: BufRead, W: Write>(reader: &mut R, writer: &mut W) {
                                 if let Some(i) = v.as_i64() {
                                     LingVal::Int(i)
                                 } else {
-                                    LingVal::Str(v.as_str().unwrap_or("").to_string())
+                                    LingVal::str(v.as_str().unwrap_or(""))
                                 }
                             })
                             .collect()

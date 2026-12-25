@@ -1610,7 +1610,7 @@ fn infer_call(
         return match callee {
             "长度" | "转整数" | "取整" | "入库" | "执行语句"
             | "加载动态库" | "取函数地址" | "分配内存" | "读内存整数"
-            | "写内存文本" | "建回调" | "启动任务" | "创建通道" => InferredTy::Int,
+            | "写内存文本" | "建回调" | "启动任务" | "创建通道" | "原生退出" => InferredTy::Int,
             "转小数" | "相似度" => InferredTy::Float,
             "包含" | "正则匹配" | "开头是" | "结尾是" | "删除" | "文件存在" | "写文件"
             | "清空会话" | "清知识库"
@@ -1630,7 +1630,7 @@ fn infer_call(
                 .get(1)
                 .map(|(_, ty, _)| ty.clone())
                 .unwrap_or(InferredTy::Unknown),
-            "分割" | "正则提取" | "所有键" | "列目录" | "分块" => {
+            "分割" | "正则提取" | "所有键" | "列目录" | "分块" | "取命令行参数" => {
                 InferredTy::List(Box::new(InferredTy::Text))
             }
             "嵌入" => InferredTy::List(Box::new(InferredTy::Float)),
@@ -1843,6 +1843,9 @@ fn is_builtin(name: &str) -> bool {
             | "接收"
             | "尝试接收"
             | "关闭通道"
+            // v2.1 原生 CLI 命令行参数与进程退出
+            | "取命令行参数"
+            | "原生退出"
     )
 }
 

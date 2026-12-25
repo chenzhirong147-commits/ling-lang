@@ -300,10 +300,32 @@ fn main() {
     match cmd {
         "check" => {
             if selfhost {
-                match run_selfhost_ling_fn("bootstrap/灵语类型检查器.ling", "检查文件", &[file_path.to_string()]) {
+                let sub = if Path::new(file_path).is_dir() { "check-dir" } else { "check" };
+                if let Some(res) = try_run_native_selfhost(&[sub.to_string(), file_path.to_string()]) {
+                    match res {
+                        Ok((code, out)) => {
+                            let trimmed = out.replace("\r\n", "\n");
+                            print!("{}", trimmed);
+                            if !trimmed.ends_with('\n') {
+                                println!();
+                            }
+                            if code != 0 {
+                                process::exit(code);
+                            }
+                            return;
+                        }
+                        Err(e) => {
+                            eprintln!("0%-Rust 原生类型检查调用失败，回退至自举解释路径: {}", e);
+                        }
+                    }
+                }
+                let entry = if Path::new(file_path).is_dir() { "批量检查目录" } else { "检查文件" };
+                match run_selfhost_ling_fn("bootstrap/灵语类型检查器.ling", entry, &[file_path.to_string()]) {
                     Ok(out) => {
                         println!("{}", out);
-                        if out.trim_start().starts_with("【自举类型检查失败】") {
+                        if out.trim_start().starts_with("【自举类型检查失败】")
+                            || out.trim_start().starts_with("【目录存在语义错误】")
+                        {
                             process::exit(1);
                         }
                         return;
@@ -355,6 +377,20 @@ fn main() {
         }
         "dump-ir" => {
             if selfhost {
+                if let Some(res) = try_run_native_selfhost(&["dump-ir".to_string(), file_path.to_string()]) {
+                    match res {
+                        Ok((code, out)) => {
+                            print!("{}", out.replace("\r\n", "\n"));
+                            if code != 0 {
+                                process::exit(code);
+                            }
+                            return;
+                        }
+                        Err(e) => {
+                            eprintln!("0%-Rust 原生 MIR 导出失败，回退至自举解释路径: {}", e);
+                        }
+                    }
+                }
                 match run_selfhost_ling_fn("bootstrap/灵语中间表示.ling", "生成文件MIR文本", &[file_path.to_string()]) {
                     Ok(out) => {
                         println!("{}", out);
@@ -398,6 +434,31 @@ fn main() {
                     _ => {}
                 }
                 i += 1;
+            }
+            if selfhost {
+                let mut native_args = vec!["fmt".to_string(), file_path.to_string()];
+                if write_in_place {
+                    native_args.push("-w".to_string());
+                }
+                if let Some(res) = try_run_native_selfhost(&native_args) {
+                    match res {
+                        Ok((code, out)) => {
+                            if code != 0 {
+                                eprint!("{}", out.replace("\r\n", "\n"));
+                                process::exit(code);
+                            }
+                            if write_in_place {
+                                println!("已格式化: {}", file_path);
+                            } else {
+                                print!("{}", out.replace("\r\n", "\n"));
+                            }
+                            return;
+                        }
+                        Err(e) => {
+                            eprintln!("0%-Rust 原生格式化失败，回退至自举解释路径: {}", e);
+                        }
+                    }
+                }
             }
             let formatted = if selfhost {
                 run_selfhost_ling_fn("bootstrap/灵语格式化器.ling", "格式化源码", &[source.clone()])
@@ -873,7 +934,7 @@ fn main() {
                     } else if let Ok(f) = a.parse::<f64>() {
                         alloc_value(LingVal::Float(f))
                     } else {
-                        alloc_value(LingVal::Str(a))
+                        alloc_value(LingVal::str(a))
                     }
                 })
                 .collect();
@@ -947,12 +1008,41 @@ fn main() {
                 });
                 let out_str = opts.output.to_string_lossy().to_string();
                 let entry_arg = opts.entry.clone().unwrap_or_default();
+                let is_ast_backend = opts.backend.eq_ignore_ascii_case("stage7-ast");
+                if !is_ast_backend {
+                    let mut native_args = vec![
+                        "build".to_string(),
+                        file_path.to_string(),
+                        "-o".to_string(),
+                        out_str.clone(),
+                    ];
+                    if !entry_arg.is_empty() {
+                        native_args.push("--entry".to_string());
+                        native_args.push(entry_arg.clone());
+                    }
+                    if let Some(res) = try_run_native_selfhost(&native_args) {
+                        match res {
+                            Ok((code, out)) => {
+                                let msg = out.replace("\r\n", "\n");
+                                let trimmed = msg.trim_end();
+                                println!("{} (耗时 {}ms, 0%-Rust原生快路径)", trimmed, started.elapsed().as_millis());
+                                if code != 0 || trimmed.contains("失败") {
+                                    process::exit(if code != 0 { code } else { 1 });
+                                }
+                                return;
+                            }
+                            Err(e) => {
+                                eprintln!("0%-Rust 原生构建调用失败，回退至自举解释路径: {}", e);
+                            }
+                        }
+                    }
+                }
                 let base_dir = Path::new(file_path)
                     .parent()
                     .and_then(|p| if p.as_os_str().is_empty() { None } else { p.to_str() })
                     .unwrap_or(".")
                     .to_string();
-                let (fn_name, call_args): (&str, Vec<String>) = if opts.backend.eq_ignore_ascii_case("stage7-ast") {
+                let (fn_name, call_args): (&str, Vec<String>) = if is_ast_backend {
                     ("生成Stage7可执行文件", vec![src, out_str.clone(), entry_arg])
                 } else {
                     ("生成Stage7MIR可执行文件CLI", vec![src, out_str.clone(), entry_arg, base_dir])
@@ -1277,6 +1367,75 @@ fn resolve_bootstrap_script(rel: &str) -> Result<PathBuf, String> {
     Err(format!("未找到纯 .ling 自举模块: {}", rel))
 }
 
+fn resolve_native_selfhost_driver() -> Option<PathBuf> {
+    if let Ok(v) = env::var("LING_NO_NATIVE_CACHE") {
+        if v == "1" || v.eq_ignore_ascii_case("true") {
+            return None;
+        }
+    }
+    let bin_name = if cfg!(windows) {
+        "ling_full_native.exe"
+    } else {
+        "ling_full_native"
+    };
+    let mut found: Option<PathBuf> = None;
+    let direct = PathBuf::from("dist").join(bin_name);
+    if direct.exists() {
+        found = Some(direct);
+    } else if let Ok(exe) = env::current_exe() {
+        let mut cur = exe.parent();
+        while let Some(dir) = cur {
+            let cand_same = dir.join(bin_name);
+            if cand_same.exists() {
+                found = Some(cand_same);
+                break;
+            }
+            let cand_dist = dir.join("dist").join(bin_name);
+            if cand_dist.exists() {
+                found = Some(cand_dist);
+                break;
+            }
+            cur = dir.parent();
+        }
+    }
+    let bin_path = found?;
+    let bin_mtime = fs::metadata(&bin_path).ok()?.modified().ok()?;
+    let core_sources = [
+        "bootstrap/灵语词法器.ling",
+        "bootstrap/灵语AST解析器.ling",
+        "bootstrap/灵语中间表示.ling",
+        "bootstrap/灵语机器码基元.ling",
+        "bootstrap/灵语Stage7全自举编译器.ling",
+        "bootstrap/灵语类型检查器.ling",
+        "bootstrap/灵语格式化器.ling",
+        "bootstrap/灵语全量自举驱动.ling",
+    ];
+    for rel in core_sources {
+        if let Ok(src_path) = resolve_bootstrap_script(rel) {
+            if let Ok(src_mtime) = fs::metadata(src_path).and_then(|m| m.modified()) {
+                if src_mtime > bin_mtime {
+                    return None;
+                }
+            }
+        }
+    }
+    Some(bin_path)
+}
+
+fn try_run_native_selfhost(args: &[String]) -> Option<Result<(i32, String), String>> {
+    let bin = resolve_native_selfhost_driver()?;
+    let res = Command::new(&bin)
+        .args(args)
+        .output()
+        .map_err(|e| format!("无法执行 {}: {}", bin.display(), e))
+        .map(|out| {
+            let code = out.status.code().unwrap_or(1);
+            let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+            (code, stdout)
+        });
+    Some(res)
+}
+
 fn run_selfhost_ling_fn(script_rel: &str, entry: &str, str_args: &[String]) -> Result<String, String> {
     let script_path = resolve_bootstrap_script(script_rel)?;
     let (ast, source) = parse_file_with_imports(&script_path).map_err(|diags| {
@@ -1306,7 +1465,7 @@ fn run_selfhost_ling_fn(script_rel: &str, entry: &str, str_args: &[String]) -> R
     );
     let arg_handles: Vec<i64> = str_args
         .iter()
-        .map(|a| alloc_value(LingVal::Str(a.clone())))
+        .map(|a| alloc_value(LingVal::str(a.as_str())))
         .collect();
     let ret_handle = compiled.call_native(entry, &arg_handles)?;
     Ok(read_value(ret_handle).to_display_string())

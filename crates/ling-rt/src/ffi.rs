@@ -735,8 +735,8 @@ pub fn ffi_call_ptr(
     match ret_ty {
         FfiType::Void => Ok(LingVal::Null),
         FfiType::Bool => Ok(LingVal::Bool(raw_ret != 0)),
-        FfiType::CStr => Ok(LingVal::Str(mem_read_text(raw_ret as i64, false, 65536)?)),
-        FfiType::WStr => Ok(LingVal::Str(mem_read_text(raw_ret as i64, true, 65536)?)),
+        FfiType::CStr => Ok(LingVal::str(mem_read_text(raw_ret as i64, false, 65536)?)),
+        FfiType::WStr => Ok(LingVal::str(mem_read_text(raw_ret as i64, true, 65536)?)),
         FfiType::Float => Ok(LingVal::Float(f64::from_bits(raw_ret as u64))),
         FfiType::Int => Ok(LingVal::Int(raw_ret as i64)),
     }

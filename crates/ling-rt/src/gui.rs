@@ -732,7 +732,7 @@ fn invoke_ling_callback(callback: &str, arg: &str) {
     if callback.is_empty() {
         return;
     }
-    if let Err(err) = call_registered_fn(callback, &[LingVal::Str(arg.to_string())]) {
+    if let Err(err) = call_registered_fn(callback, &[LingVal::str(arg)]) {
         eprintln!("[灵语 GUI 回调错误] {}: {}", callback, err);
     }
 }

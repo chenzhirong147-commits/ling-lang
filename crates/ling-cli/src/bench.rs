@@ -52,7 +52,7 @@ pub fn run_bench(mir: MirModule, opts: BenchOptions) -> Result<(), String> {
             } else if let Ok(f) = a.parse::<f64>() {
                 alloc_value(LingVal::Float(f))
             } else {
-                alloc_value(LingVal::Str(a.clone()))
+                alloc_value(LingVal::str(a.as_str()))
             }
         })
         .collect();

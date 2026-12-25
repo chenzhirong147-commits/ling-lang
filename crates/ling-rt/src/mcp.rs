@@ -89,17 +89,17 @@ pub fn mcp_list_tools(endpoint: &str) -> Result<Vec<HashMap<String, LingVal>>, S
         let mut m = HashMap::new();
         m.insert(
             "名称".into(),
-            LingVal::Str(t["name"].as_str().unwrap_or("").to_string()),
+            LingVal::str(t["name"].as_str().unwrap_or("")),
         );
         m.insert(
             "描述".into(),
-            LingVal::Str(t["description"].as_str().unwrap_or("").to_string()),
+            LingVal::str(t["description"].as_str().unwrap_or("")),
         );
         let schema_str = t
             .get("inputSchema")
             .map(|s| s.to_string())
             .unwrap_or_else(|| "{}".into());
-        m.insert("参数结构".into(), LingVal::Str(schema_str));
+        m.insert("参数结构".into(), LingVal::str(schema_str));
         out.push(m);
     }
     Ok(out)

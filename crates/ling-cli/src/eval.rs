@@ -69,7 +69,7 @@ pub fn run_eval(
         let expected = sample["expected"].as_str().unwrap_or("");
         let check_field = sample["field"].as_str();
 
-        let h_in = alloc_value(LingVal::Str(input_str));
+        let h_in = alloc_value(LingVal::str(input_str));
         let t0 = Instant::now();
         let ret_h = compiled.call_native(entry, &[h_in])?;
         let elapsed_ms = t0.elapsed().as_millis();
