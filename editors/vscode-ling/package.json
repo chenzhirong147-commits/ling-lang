@@ -1,8 +1,8 @@
 {
   "name": "ling-lang",
   "displayName": "灵语 (Ling) AI 编程语言",
-  "description": "灵语 (.ling) v0.9 强类型中文原生 AI 与通用编程语言：语法高亮（107 内置原语/方法/泛型/ADT/并发）、交互式 DAP 断点调试、LSP/自举 --selfhost 切换与一键运行/测试/压测/文档",
-  "version": "0.9.0",
+  "description": "灵语 (.ling) v1.0 强类型中文原生 AI 与通用编程语言：100% --selfhost 全栈自举、0%-Rust 脱壳驱动、语法高亮（107 内置原语/方法/泛型/ADT/并发）、交互式 DAP/LSP 与多后端(PE/ELF64/WASM)",
+  "version": "1.0.0",
   "publisher": "ling-lang",
   "engines": { "vscode": "^1.75.0" },
   "categories": ["Programming Languages", "Debuggers", "Snippets", "Linters"],

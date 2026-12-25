@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>灵语（Ling）v0.9 真 WASM 在线编译器 Playground</title>
+<title>灵语（Ling）v1.0 真 WASM + 0%-Rust 纯灵语自举 WASM 在线编译器 Playground</title>
 <style>
   :root {
     --bg:#0b1120; --panel:#111827; --panel2:#0f172a; --border:#1f2937;
@@ -43,8 +43,9 @@
 <body>
 <header>
   <h1>
-    ⚡ 灵语（Ling）在线编译器
-    <span id="wasmBadge" class="badge">正在加载 Rust WASM 编译器...</span>
+    ⚡ 灵语（Ling）在线编译器 v1.0
+    <span id="wasmBadge" class="badge">正在加载 WASM 编译器...</span>
+    <span id="selfhostBadge" class="badge">加载 0%-Rust 自举 WASM...</span>
   </h1>
   <div class="controls">
     <select id="preset">
@@ -62,7 +63,7 @@
 <main>
   <section class="pane">
     <div class="pane-title">
-      <span>main.ling（v0.9 真 WASM 前端实时检查 · 39 关键字 · 107 内置原语 · 单轨自举 + ELF64/WASM 后端）</span>
+      <span>main.ling（v1.0 真 WASM + 0%-Rust 纯灵语自举 WASM 双核实时检查 · 39 关键字 · 107 内置原语 · PE/ELF64/WASM 多后端）</span>
       <span id="status">等待加载</span>
     </div>
     <textarea id="code" spellcheck="false"></textarea>
@@ -99,8 +100,9 @@
   </section>
 </main>
 
-<!-- 离线双击 file:// 也能直接跑真 WASM 编译器（HTTP 环境优先流式拉取 ling_wasm.wasm） -->
+<!-- 离线双击 file:// 也能直接跑真 WASM 编译器 + 0%-Rust 纯灵语自举 WASM 检查内核 -->
 <script src="./ling_wasm_bundle.js"></script>
+<script src="./ling_selfhost_checker_bundle.js"></script>
 <script>
 const PRESETS = {
   v09: `# 灵语 v0.9：结构体方法 + 泛型 + 代数枚举解构 + 并发通道 + 内存回收
@@ -282,9 +284,12 @@ const outEl = document.getElementById("output");
 const presetEl = document.getElementById("preset");
 const statusEl = document.getElementById("status");
 const badgeEl = document.getElementById("wasmBadge");
+const selfhostBadgeEl = document.getElementById("selfhostBadge");
 const timingEl = document.getElementById("timing");
 
 let wasm = null;
+let selfhostWasm = null;
+let lastSelfhost = null;
 let currentTab = "diag";
 let lastCheck = null;
 let lastSap = null;
@@ -318,13 +323,57 @@ async function initWasm() {
     wasm = instance.exports;
     wasm.ling_wasm_version();
     const ver = readWasmResult();
-    badgeEl.textContent = `真实 Rust WASM 编译器 v${ver} · 就绪`;
+    badgeEl.textContent = `Rust WASM 编译器 v${ver} · 就绪`;
     badgeEl.classList.add("ready");
+    await initSelfhostWasm();
     runAll();
   } catch (err) {
     badgeEl.textContent = "WASM 加载失败";
     outEl.innerHTML = `<span class="err">加载 Rust WASM 编译器失败：${escapeHtml(String(err))}</span>`;
   }
+}
+
+async function initSelfhostWasm() {
+  try {
+    let bytes = null;
+    if (location.protocol.startsWith("http")) {
+      try {
+        const resp = await fetch("./ling_selfhost_checker.wasm");
+        if (resp.ok) bytes = new Uint8Array(await resp.arrayBuffer());
+      } catch (_) {}
+    }
+    if (!bytes && window.__LING_SELFHOST_WASM_BASE64__) {
+      bytes = base64ToBytes(window.__LING_SELFHOST_WASM_BASE64__);
+    }
+    if (!bytes) {
+      selfhostBadgeEl.textContent = "自举 WASM 未加载";
+      return;
+    }
+    const { instance } = await WebAssembly.instantiate(bytes, {});
+    selfhostWasm = instance.exports;
+    selfhostWasm.ling_selfhost_version();
+    const p = Number(selfhostWasm.ling_wasm_result_ptr());
+    const l = Number(selfhostWasm.ling_wasm_result_len());
+    const ver = dec.decode(new Uint8Array(selfhostWasm.memory.buffer, p, l));
+    selfhostBadgeEl.textContent = `0%-Rust 纯灵语自举 WASM (${ver}) · 就绪`;
+    selfhostBadgeEl.classList.add("ready");
+  } catch (err) {
+    selfhostBadgeEl.textContent = "自举 WASM 加载失败";
+  }
+}
+
+function selfhostCheck(src) {
+  if (!selfhostWasm) return null;
+  const bytes = enc.encode(src);
+  const ptr = Number(selfhostWasm.ling_wasm_alloc(BigInt(bytes.length + 1)));
+  if (bytes.length > 0) {
+    new Uint8Array(selfhostWasm.memory.buffer, ptr, bytes.length).set(bytes);
+  }
+  const ok = selfhostWasm.ling_selfhost_check(BigInt(ptr), BigInt(bytes.length));
+  const rp = Number(selfhostWasm.ling_wasm_result_ptr());
+  const rl = Number(selfhostWasm.ling_wasm_result_len());
+  const txt = dec.decode(new Uint8Array(selfhostWasm.memory.buffer, rp, rl));
+  try { return JSON.parse(txt); } catch (_) { return { ok: ok === 1n, raw: txt }; }
 }
 
 function writeWasmStr(str) {
@@ -409,7 +458,16 @@ function renderOutput() {
   }
 
   const lines = [];
-  lines.push(`<span class="ok">=== 1. 真实 Rust 前端编译检查（词法 → 语法 → 语义 → MIR）===</span>`);
+  if (lastSelfhost) {
+    lines.push(`<span class="ok">=== 0. 0%-Rust 纯 .ling 自举 WASM 内核快检（bootstrap/灵语WASM后端.ling 原生编出）===</span>`);
+    if (lastSelfhost.ok) {
+      lines.push(`<span class="ok">✔ 纯灵语自举 WASM 检查通过</span> (${escapeHtml(lastSelfhost.engine || "pure-ling-wasm")})`);
+    } else {
+      lines.push(`<span class="err">✘ 纯灵语自举 WASM 拦截：${escapeHtml(lastSelfhost.error || "语法结构异常")}</span>`);
+    }
+    lines.push("");
+  }
+  lines.push(`<span class="ok">=== 1. 完整前端编译检查（词法 → 语法 → 语义 → MIR）===</span>`);
   if (lastCheck.ok) {
     const s = lastCheck.summary;
     lines.push(
@@ -444,6 +502,7 @@ function renderOutput() {
 function runAll() {
   if (!wasm) return;
   const t0 = performance.now();
+  lastSelfhost = selfhostCheck(codeEl.value);
   lastCheck = wasmCheck(codeEl.value);
   lastSap = wasmSapParse(codeEl.value, rawEl.value);
   const dt = (performance.now() - t0).toFixed(2);

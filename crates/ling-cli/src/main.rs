@@ -52,7 +52,7 @@ fn main() {
             return;
         }
         "-V" | "--version" | "version" => {
-            println!("ling 0.9.0 (灵语纯中文原生 AI 与通用编程语言 / 单轨不动点自举 + MIR寄存器分配 + --selfhost + Stage-7/ELF64/WASM + 原生网络/AI自进化)");
+            println!("ling 1.0.0 (灵语纯中文原生 AI 与通用编程语言 / 100% --selfhost 全栈自举 + 0%-Rust 不动点驱动 + Stage-7/ELF64/WASM + 正则/GUI/网络/AI自进化)");
             return;
         }
         "lsp" => {
@@ -82,6 +82,15 @@ fn main() {
             return;
         }
         "repl" => {
+            if selfhost {
+                match run_selfhost_ling_fn("bootstrap/灵语服务与CLI.ling", "启动纯灵语REPLCLI", &[]) {
+                    Ok(_) => return,
+                    Err(e) => {
+                        eprintln!("纯 .ling 自举 REPL 启动失败: {}", e);
+                        process::exit(1);
+                    }
+                }
+            }
             let mut mock = false;
             let mut trace = false;
             let mut cache = false;
@@ -98,6 +107,21 @@ fn main() {
         }
         "init" => {
             let dir = args.get(2).map(|s| s.as_str()).unwrap_or("ling-demo");
+            if selfhost {
+                match run_selfhost_ling_fn("bootstrap/灵语包管理器.ling", "初始化项目CLI", &[dir.to_string()]) {
+                    Ok(out) => {
+                        println!("{}", out);
+                        if out.trim_start().starts_with("【包管理失败】") {
+                            process::exit(1);
+                        }
+                        return;
+                    }
+                    Err(e) => {
+                        eprintln!("纯 .ling 自举项目初始化失败: {}", e);
+                        process::exit(1);
+                    }
+                }
+            }
             if let Err(e) = init_project(dir) {
                 eprintln!("初始化项目失败: {}", e);
                 process::exit(1);
@@ -125,6 +149,26 @@ fn main() {
                 i += 1;
             }
             let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            if selfhost {
+                let cwd_str = cwd.to_string_lossy().to_string();
+                match run_selfhost_ling_fn(
+                    "bootstrap/灵语包管理器.ling",
+                    "添加依赖CLI",
+                    &[cwd_str, pkg_name.clone(), src_arg.clone(), rev.unwrap_or("").to_string()],
+                ) {
+                    Ok(out) => {
+                        println!("{}", out);
+                        if out.trim_start().starts_with("【包管理失败】") {
+                            process::exit(1);
+                        }
+                        return;
+                    }
+                    Err(e) => {
+                        eprintln!("纯 .ling 自举添加依赖失败: {}", e);
+                        process::exit(1);
+                    }
+                }
+            }
             if let Err(e) = pkg::cmd_add(&cwd, pkg_name, src_arg, rev) {
                 eprintln!("添加依赖失败: {}", e);
                 process::exit(1);
@@ -133,6 +177,22 @@ fn main() {
         }
         "install" => {
             let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            if selfhost {
+                let cwd_str = cwd.to_string_lossy().to_string();
+                match run_selfhost_ling_fn("bootstrap/灵语包管理器.ling", "安装依赖CLI", &[cwd_str]) {
+                    Ok(out) => {
+                        println!("{}", out);
+                        if out.trim_start().starts_with("【包管理失败】") {
+                            process::exit(1);
+                        }
+                        return;
+                    }
+                    Err(e) => {
+                        eprintln!("纯 .ling 自举安装依赖失败: {}", e);
+                        process::exit(1);
+                    }
+                }
+            }
             if let Err(e) = pkg::cmd_install(&cwd) {
                 eprintln!("安装依赖失败: {}", e);
                 process::exit(1);
@@ -145,6 +205,22 @@ fn main() {
                 process::exit(1);
             };
             let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            if selfhost {
+                let cwd_str = cwd.to_string_lossy().to_string();
+                match run_selfhost_ling_fn("bootstrap/灵语包管理器.ling", "移除依赖CLI", &[cwd_str, pkg_name.clone()]) {
+                    Ok(out) => {
+                        println!("{}", out);
+                        if out.trim_start().starts_with("【包管理失败】") {
+                            process::exit(1);
+                        }
+                        return;
+                    }
+                    Err(e) => {
+                        eprintln!("纯 .ling 自举移除依赖失败: {}", e);
+                        process::exit(1);
+                    }
+                }
+            }
             if let Err(e) = pkg::cmd_remove(&cwd, pkg_name) {
                 eprintln!("移除依赖失败: {}", e);
                 process::exit(1);
@@ -154,6 +230,30 @@ fn main() {
         "pkg" => {
             let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
             let sub = args.get(2).map(|s| s.as_str()).unwrap_or("list");
+            if selfhost {
+                let cwd_str = cwd.to_string_lossy().to_string();
+                let fn_name = match sub {
+                    "list" | "ls" | "列表" => "列出依赖CLI",
+                    "install" | "安装" => "安装依赖CLI",
+                    other => {
+                        eprintln!("未知子命令 '{}'，支持: list / install", other);
+                        process::exit(1);
+                    }
+                };
+                match run_selfhost_ling_fn("bootstrap/灵语包管理器.ling", fn_name, &[cwd_str]) {
+                    Ok(out) => {
+                        println!("{}", out);
+                        if out.trim_start().starts_with("【包管理失败】") {
+                            process::exit(1);
+                        }
+                        return;
+                    }
+                    Err(e) => {
+                        eprintln!("纯 .ling 自举包管理失败: {}", e);
+                        process::exit(1);
+                    }
+                }
+            }
             let res = match sub {
                 "list" | "ls" | "列表" => pkg::cmd_list(&cwd),
                 "install" | "安装" => pkg::cmd_install(&cwd),
@@ -216,6 +316,21 @@ fn main() {
             );
         }
         "dump-ast" => {
+            if selfhost {
+                match run_selfhost_ling_fn("bootstrap/灵语服务与CLI.ling", "导出AST文本CLI", &[file_path.to_string()]) {
+                    Ok(out) => {
+                        println!("{}", out);
+                        if out.trim_start().starts_with("【自举AST导出失败】") {
+                            process::exit(1);
+                        }
+                        return;
+                    }
+                    Err(e) => {
+                        eprintln!("纯 .ling 自举 AST 导出失败: {}", e);
+                        process::exit(1);
+                    }
+                }
+            }
             let (ast, _) = parse_file_with_imports(Path::new(file_path)).unwrap_or_else(|diags| {
                 let src = fs::read_to_string(file_path).unwrap_or_default();
                 for d in diags {
@@ -302,6 +417,11 @@ fn main() {
                     .and_then(|m| m.default_flow.clone())
                     .unwrap_or_default();
                 let mut api_key = String::new();
+                let mut watch = manifest_opt.as_ref().map(|m| m.serve_watch).unwrap_or(false);
+                let mut sessions_dir = manifest_opt
+                    .as_ref()
+                    .and_then(|m| m.serve_sessions_dir.clone())
+                    .unwrap_or_default();
                 let mut i = 0;
                 while i < rest.len() {
                     match rest[i].as_str() {
@@ -321,6 +441,11 @@ fn main() {
                             api_key = rest[i + 1].clone();
                             i += 1;
                         }
+                        "--watch" | "-w" => watch = true,
+                        "--sessions-dir" if i + 1 < rest.len() => {
+                            sessions_dir = rest[i + 1].clone();
+                            i += 1;
+                        }
                         _ => {}
                     }
                     i += 1;
@@ -329,10 +454,11 @@ fn main() {
                     eprintln!("无法读取文件 '{}': {}", file_path, e);
                     process::exit(1);
                 });
+                let watch_path = if watch { file_path.to_string() } else { String::new() };
                 match run_selfhost_ling_fn(
                     "bootstrap/灵语服务与CLI.ling",
                     "启动纯灵语HTTP服务CLI",
-                    &[src, entry, api_key, port.to_string(), host],
+                    &[src, entry, api_key, port.to_string(), host, watch_path, sessions_dir],
                 ) {
                     Ok(out) => {
                         println!("{}", out);
@@ -480,7 +606,6 @@ fn main() {
             }
         }
         "bench" => {
-            let mir = compile_frontend_file(file_path);
             let mut entry: Option<String> = None;
             let mut iters: usize = 500;
             let mut warmup: usize = 20;
@@ -511,6 +636,31 @@ fn main() {
                 }
                 i += 1;
             }
+            if selfhost {
+                match run_selfhost_ling_fn(
+                    "bootstrap/灵语评测与压测.ling",
+                    "运行微基准CLI",
+                    &[
+                        file_path.to_string(),
+                        entry.unwrap_or_default(),
+                        iters.to_string(),
+                        warmup.to_string(),
+                    ],
+                ) {
+                    Ok(out) => {
+                        println!("{}", out);
+                        if out.trim_start().starts_with("【自举压测失败】") {
+                            process::exit(1);
+                        }
+                        return;
+                    }
+                    Err(e) => {
+                        eprintln!("纯 .ling 自举压测失败: {}", e);
+                        process::exit(1);
+                    }
+                }
+            }
+            let mir = compile_frontend_file(file_path);
             let opts = bench::BenchOptions {
                 entry,
                 iters,
@@ -654,6 +804,26 @@ fn main() {
         }
         "run" => {
             let opts = parse_run_opts(rest);
+            if selfhost {
+                let args_json = serde_json::to_string(&opts.args).unwrap_or_else(|_| "[]".to_string());
+                match run_selfhost_ling_fn(
+                    "bootstrap/灵语服务与CLI.ling",
+                    "运行文件CLI",
+                    &[file_path.to_string(), opts.entry.unwrap_or_default(), args_json],
+                ) {
+                    Ok(out) => {
+                        println!("{}", out);
+                        if out.trim_start().starts_with("【自举运行失败】") {
+                            process::exit(1);
+                        }
+                        return;
+                    }
+                    Err(e) => {
+                        eprintln!("纯 .ling 自举运行失败: {}", e);
+                        process::exit(1);
+                    }
+                }
+            }
             let mir = compile_frontend_file(file_path);
             let entry = opts.entry.unwrap_or_else(|| {
                 mir.functions
@@ -709,6 +879,34 @@ fn main() {
         "build" => {
             let started = Instant::now();
             let opts = parse_build_opts(file_path, rest);
+            let is_wasm = opts.backend.eq_ignore_ascii_case("wasm");
+            let is_elf = opts.backend.eq_ignore_ascii_case("elf") || opts.backend.eq_ignore_ascii_case("elf64");
+            if is_wasm || is_elf {
+                if let Some(parent) = opts.output.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        let _ = fs::create_dir_all(parent);
+                    }
+                }
+                let src = fs::read_to_string(file_path).unwrap_or_else(|e| {
+                    eprintln!("无法读取文件 '{}': {}", file_path, e);
+                    process::exit(1);
+                });
+                let out_str = opts.output.to_string_lossy().to_string();
+                let (script, fn_name, call_args) = if is_wasm {
+                    ("bootstrap/灵语WASM后端.ling", "写出WASM文件CLI", vec![src, out_str])
+                } else {
+                    ("bootstrap/灵语ELF后端.ling", "写出ELF64文件CLI", vec![src, out_str, opts.entry.clone().unwrap_or_default()])
+                };
+                let res = run_selfhost_ling_fn(script, fn_name, &call_args).unwrap_or_else(|e| {
+                    eprintln!("{} 纯 .ling 后端编译失败: {}", opts.backend, e);
+                    process::exit(1);
+                });
+                println!("{} (耗时 {}ms)", res, started.elapsed().as_millis());
+                if res.contains("失败") {
+                    process::exit(1);
+                }
+                return;
+            }
             let use_stage7 = selfhost
                 || opts.backend.eq_ignore_ascii_case("stage7")
                 || opts.backend.eq_ignore_ascii_case("stage7-mir")
@@ -828,6 +1026,21 @@ fn main() {
         }
         "test" => {
             let opts = parse_run_opts(rest);
+            if selfhost {
+                match run_selfhost_ling_fn("bootstrap/灵语服务与CLI.ling", "测试文件CLI", &[file_path.to_string()]) {
+                    Ok(out) => {
+                        println!("{}", out);
+                        if out.trim_start().starts_with("【自举测试失败】") {
+                            process::exit(1);
+                        }
+                        return;
+                    }
+                    Err(e) => {
+                        eprintln!("纯 .ling 自举测试失败: {}", e);
+                        process::exit(1);
+                    }
+                }
+            }
             let mir = compile_frontend_file(file_path);
             if mir.tests.is_empty() {
                 println!("未发现任何 `测试` 块。");
@@ -1342,9 +1555,9 @@ fn detect_rust_sysroot() -> Result<PathBuf, String> {
 
 fn print_usage() {
     eprintln!(
-        "灵语（Ling）v0.9 原生 AI 与通用编程语言编译器 (单轨不动点自举 + MIR寄存器分配 + --selfhost + Stage-7/ELF64/WASM + 原生网络/AI自进化)\n\n\
+        "灵语（Ling）v1.0 原生 AI 与通用编程语言编译器 (100% --selfhost 全栈自举 + 0%-Rust 不动点驱动 + Stage-7/ELF64/WASM + 正则/GUI/网络/AI自进化)\n\n\
          全局开关:\n\
-           --selfhost / LING_SELFHOST=1                  将 check/fmt/doc/gen/dump-ir/build/lsp/dap/serve 切换至纯 .ling 自举引擎\n\n\
+           --selfhost / LING_SELFHOST=1                  将全部 CLI 子命令（init/add/install/remove/pkg/repl/check/fmt/doc/gen/dump-ast/dump-ir/run/test/bench/eval/build/lsp/dap/serve）切换至纯 .ling 自举引擎\n\n\
          用法:\n\
            ling init [项目目录]                          创建灵语起步项目模板（含 ling.toml）\n\
            ling add <包名> <路径|Git|URL> [--rev 分支]   添加纯 .ling 依赖并写入 ling.toml / ling.lock\n\
@@ -1353,13 +1566,13 @@ fn print_usage() {
            ling check [文件.ling]                        词法/语法/深度静态类型检查\n\
            ling fmt <文件.ling> [-w]                     统一缩进并自动转换为纯中文符号\n\
            ling doc <文件或目录> [-o 文档.md|--html]     自动提取 ### 注释生成中文 API 文档\n\
-           ling bench <文件.ling> [-n 500] [--entry 名]  原生 JIT 微基准性能测试（含 P95/P99 与 GC 统计）\n\
+           ling bench <文件.ling> [-n 500] [--entry 名]  原生 JIT / 纯 .ling 微基准性能测试（含 P95/P99）\n\
            ling eval <文件.ling> --dataset <数据.jsonl>  批量数据集评测（通过率/延迟/Token）\n\
            ling lsp / ling debug                         启动标准 LSP 语言服务器 / DAP 交互式调试器 (stdio)\n\
            ling gen <文件.ling> --target python|ts [-o]  生成强类型 Python / TS SDK\n\
-           ling run [文件.ling] [选项]                   编译为原生机器码并 JIT 运行\n\
-           ling serve [文件.ling] [-p 8080] [--watch] [--sessions-dir 目录]  启动 REST/OpenAI API 服务\n\
-           ling build [文件.ling] [--backend cranelift|stage7] [-o 产物.exe]  编译为独立原生可执行文件\n\
+           ling run [文件.ling] [选项]                   编译为原生机器码或纯 .ling 解释运行\n\
+           ling serve [文件.ling] [-p 8080] [--watch] [--sessions-dir 目录]  启动 REST/OpenAI/SSE API 服务\n\
+           ling build [文件.ling] [--backend cranelift|stage7|wasm|elf] [-o 产物]  编译为独立原生 PE/ELF64/WASM 产物\n\
            ling test [文件.ling] [--mock] [--cache]      运行内置测试块\n\
            ling dump-ast / dump-ir / dump-clif <文件>    查看 AST / MIR / Cranelift IR\n\
            ling --version                                查看版本号"
