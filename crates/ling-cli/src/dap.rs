@@ -728,7 +728,11 @@ impl<'a, R: BufRead, W: Write> DapSession<'a, R, W> {
                     fields: map.into(),
                 }
             }
-            ExprKind::Range { start, end } => {
+            ExprKind::Range {
+                start,
+                end,
+                inclusive,
+            } => {
                 let s = match self.eval_expr(start) {
                     LingVal::Int(i) => i,
                     _ => 0,
@@ -737,7 +741,11 @@ impl<'a, R: BufRead, W: Write> DapSession<'a, R, W> {
                     LingVal::Int(i) => i,
                     _ => 0,
                 };
-                LingVal::List((s..e).map(LingVal::Int).collect())
+                if *inclusive {
+                    LingVal::List((s..=e).map(LingVal::Int).collect())
+                } else {
+                    LingVal::List((s..e).map(LingVal::Int).collect())
+                }
             }
             ExprKind::FieldAccess { object, field }
             | ExprKind::OptionalFieldAccess { object, field } => {
@@ -787,6 +795,10 @@ impl<'a, R: BufRead, W: Write> DapSession<'a, R, W> {
                         _ => LingVal::Null,
                     },
                     UnaryOp::Not => LingVal::Bool(!v.is_truthy()),
+                    UnaryOp::BitNot => match v {
+                        LingVal::Int(i) => LingVal::Int(!i),
+                        _ => LingVal::Null,
+                    },
                 }
             }
             ExprKind::Binary { op, left, right } => {

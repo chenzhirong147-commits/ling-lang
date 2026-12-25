@@ -178,8 +178,8 @@ pub fn run_repl(mock: bool, trace: bool, cache: bool) {
 
 fn is_top_decl_start(code: &str) -> bool {
     let prefixes = [
-        "引入 ", "模型 ", "策略 ", "结构 ", "类型 ", "常量 ", "工具 ", "任务 ", "流程 ", "函数 ",
-        "实现 ", "测试 ", "结构｛",
+        "引入 ", "模型 ", "策略 ", "结构 ", "类型 ", "接口 ", "常量 ", "工具 ", "任务 ", "流程 ",
+        "函数 ", "实现 ", "测试 ", "私有 ", "公开 ", "结构｛",
     ];
     prefixes.iter().any(|p| code.starts_with(p))
 }
@@ -517,5 +517,272 @@ mod tests {
         // 5. 整数字面量溢出必须报 E0003
         let overflow_err = ling_parser::parse("函数 测（）-》 整数 ｛ 返回 99999999999999999999999 ｝").unwrap_err();
         assert!(overflow_err.iter().any(|d| d.code == "E0003"));
+    }
+
+    #[test]
+    fn test_p1_traits_generics_func_types_visibility_bitwise_bytes_and_match() {
+        let mut s = ReplSession::new(RuntimeConfig {
+            mock_mode: true,
+            ..Default::default()
+        });
+
+        // 1. 接口（Trait）+ 默认方法 + 多态派发 + 泛型接口约束
+        s.eval_input(
+            "接口 可描述 ｛\n\
+             函数 标题（自身）-》 文本\n\
+             函数 标签（自身）-》 文本 ｛ 返回 “【” ＋ 自身。标题（） ＋ “】” ｝\n\
+             ｝",
+        )
+        .unwrap();
+        s.eval_input("结构 猫 ｛ 名：文本 ｝").unwrap();
+        s.eval_input("结构 狗 ｛ 名：文本 ｝").unwrap();
+        s.eval_input("结构 石头 ｛ 重：整数 ｝").unwrap();
+        s.eval_input(
+            "实现 可描述 为 猫 ｛\n\
+             函数 标题（自身）-》 文本 ｛ 返回 “猫:” ＋ 自身。名 ｝\n\
+             ｝",
+        )
+        .unwrap();
+        s.eval_input(
+            "实现 可描述 为 狗 ｛\n\
+             函数 标题（自身）-》 文本 ｛ 返回 “狗:” ＋ 自身。名 ｝\n\
+             ｝",
+        )
+        .unwrap();
+        s.eval_input(
+            "函数 输出描述（项：可描述）-》 文本 ｛ 返回 项。标签（） ｝",
+        )
+        .unwrap();
+        s.eval_input(
+            "函数 泛型描述《型：可描述》（项：型）-》 文本 ｛ 返回 项。标签（） ｝",
+        )
+        .unwrap();
+        assert_eq!(
+            s.eval_input("输出描述（猫 ｛ 名：“咪咪” ｝） ＋ “|” ＋ 泛型描述（狗 ｛ 名：“旺财” ｝）")
+                .unwrap(),
+            Some(LingVal::str("【猫:咪咪】|【狗:旺财】"))
+        );
+
+        // 2. 接口缺方法(E2041)、泛型约束违反(E2042)、泛型参数数量不匹配(E2043)、泛型字段精准类型替换(E2022)
+        let missing_method = ling_parser::parse(
+            "接口 需实现 ｛ 函数 跑（自身）-》 整数 ｝\n结构 车 ｛ 号：整数 ｝\n实现 需实现 为 车 ｛｝",
+        )
+        .unwrap();
+        let e_missing = ling_sema::check(&missing_method).unwrap_err();
+        assert!(e_missing.iter().any(|d| d.code == "E2041"));
+
+        let bad_bound = ling_parser::parse(
+            "接口 可印 ｛ 函数 印（自身）-》 文本 ｝\n结构 石 ｛ 重：整数 ｝\n函数 调《型：可印》（甲：型）-》 文本 ｛ 返回 “” ｝\n函数 主（）-》 文本 ｛ 返回 调（石 ｛ 重：1 ｝） ｝",
+        )
+        .unwrap();
+        let e_bound = ling_sema::check(&bad_bound).unwrap_err();
+        assert!(e_bound.iter().any(|d| d.code == "E2042"));
+
+        let bad_arity = ling_parser::parse(
+            "结构 盒《型》 ｛ 值：型 ｝\n函数 主（甲：盒《整数，文本》）-》 整数 ｛ 返回 0 ｝",
+        )
+        .unwrap();
+        let e_arity = ling_sema::check(&bad_arity).unwrap_err();
+        assert!(e_arity.iter().any(|d| d.code == "E2043"));
+
+        let bad_generic_field = ling_parser::parse(
+            "结构 盒《型》 ｛ 值：型 ｝\n函数 吃文本（文：文本）-》 整数 ｛ 返回 长度（文） ｝\n函数 主（）-》 整数 ｛ 器 ＝ 盒 ｛ 值：123 ｝\n 返回 吃文本（器。值） ｝",
+        )
+        .unwrap();
+        let e_gfield = ling_sema::check(&bad_generic_field).unwrap_err();
+        assert!(e_gfield.iter().any(|d| d.code == "E2022"));
+
+        // 3. 一等函数类型（高阶函数参数与闭包返回类型校验 + 实际运行）
+        s.eval_input(
+            "函数 应用两次（值：整数，变换器：函数（整数）-》 整数）-》 整数 ｛\n\
+             返回 变换器（变换器（值））\n\
+             ｝",
+        )
+        .unwrap();
+        assert_eq!(
+            s.eval_input("应用两次（3，函数（甲：整数）-》 整数 ｛ 返回 甲 × 2 ｝）")
+                .unwrap(),
+            Some(LingVal::Int(12))
+        );
+        let bad_fn_call = ling_parser::parse(
+            "函数 调（器：函数（整数）-》 整数）-》 整数 ｛ 返回 器（“错类型”） ｝",
+        )
+        .unwrap();
+        let e_fn = ling_sema::check(&bad_fn_call).unwrap_err();
+        assert!(e_fn.iter().any(|d| d.code == "E2022"));
+
+        // 4. 跨模块私有可见性检查（E2045）
+        let tmp_dir = std::env::temp_dir().join("ling_p1_vis_test");
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let mod_file = tmp_dir.join("内库.ling");
+        let main_file = tmp_dir.join("主入口.ling");
+        std::fs::write(
+            &mod_file,
+            "私有 函数 机密（）-》 整数 ｛ 返回 7 ｝\n公开 函数 公开值（）-》 整数 ｛ 返回 机密（） ＋ 1 ｝\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &main_file,
+            "引入 “内库” 作为 内\n函数 主（）-》 整数 ｛ 返回 内。机密（） ｝\n",
+        )
+        .unwrap();
+        let (vis_ast, _) = ling_parser::parse_file_with_imports(&main_file).unwrap();
+        let e_vis = ling_sema::check(&vis_ast).unwrap_err();
+        assert!(e_vis.iter().any(|d| d.code == "E2045"));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+
+        // 5. 位运算、幂运算、进制/下划线/科学计数法、闭区间 `。。＝`、转义与字节集
+        assert_eq!(
+            s.eval_input("（0x0F ＆ 0b1010） ＋ （0o10 ｜ 1） ＋ （5 ＾ 3） ＋ （2 ×× 4） ＋ 左移（1，5） ＋ 右移（64，2）")
+                .unwrap(),
+            Some(LingVal::Int(10 + 9 + 6 + 16 + 32 + 16))
+        );
+        assert_eq!(
+            s.eval_input("长度（1。。＝5） ＋ 1_000 ＋ 取整（1.5e2）").unwrap(),
+            Some(LingVal::Int(1155))
+        );
+        assert_eq!(
+            s.eval_input("“\\x41\\u{4E2D}”").unwrap(),
+            Some(LingVal::str("A中"))
+        );
+        s.eval_input(
+            "函数 测字节集（）-》 文本 ｛\n\
+             甲 ＝ 文本转字节（“AB”）\n\
+             写字节（甲，1，67）\n\
+             乙 ＝ 建字节集（1，68）\n\
+             合 ＝ 字节拼接（甲，乙）\n\
+             返回 字节转文本（字节切片（合，0，3）） ＋ “:” ＋ 转文本（字节长度（合）） ＋ “:” ＋ 转文本（读字节（合，2））\n\
+             ｝",
+        )
+        .unwrap();
+        assert_eq!(
+            s.eval_input("测字节集（）").unwrap(),
+            Some(LingVal::str("ACD:3:68"))
+        );
+
+        // 6. 增强模式匹配：嵌套 ADT 解构 + 或模式 + 范围模式 + 守卫 `若`
+        s.eval_input("类型 内态 ＝ 数（整数）、空").unwrap();
+        s.eval_input("类型 外包 ＝ 装（内态）、无包").unwrap();
+        s.eval_input(
+            "函数 测匹配（包：外包，分：整数）-》 文本 ｛\n\
+             级 ＝ “”\n\
+             匹配 分 ｛\n\
+                 1 、 2 、 3：级 ＝ “低”\n\
+                 4。。＝9：级 ＝ “中”\n\
+                 默认：级 ＝ “高”\n\
+             ｝\n\
+             匹配 包 ｛\n\
+                 装（数（值）） 若 值 》 100：返回 级 ＋ “:大:” ＋ 转文本（值）\n\
+                 装（数（值））：返回 级 ＋ “:小:” ＋ 转文本（值）\n\
+                 装（空）：返回 级 ＋ “:内空”\n\
+                 无包：返回 级 ＋ “:无”\n\
+             ｝\n\
+             ｝",
+        )
+        .unwrap();
+        assert_eq!(
+            s.eval_input("测匹配（装（数（150）），2） ＋ “|” ＋ 测匹配（装（数（20）），6） ＋ “|” ＋ 测匹配（装（空），10）")
+                .unwrap(),
+            Some(LingVal::str("低:大:150|中:小:20|高:内空"))
+        );
+    }
+
+    #[test]
+    fn test_p1_static_diagnostics_for_traits_generics_visibility_and_func_types() {
+        let check_codes = |src: &str| -> Vec<String> {
+            let prog = ling_parser::parse(src).expect("should parse");
+            match ling_sema::check(&prog) {
+                Ok(_) => Vec::new(),
+                Err(diags) => diags.into_iter().map(|d| d.code.to_string()).collect(),
+            }
+        };
+
+        // E2040: 实现未定义接口
+        let codes = check_codes(
+            "结构 甲 ｛ 值：整数 ｝\n\
+             实现 未知接口 为 甲 ｛ 函数 算（自身）-》 整数 ｛ 返回 1 ｝ ｝",
+        );
+        assert!(codes.iter().any(|c| c == "E2040"), "got: {:?}", codes);
+
+        // E2041: 缺少接口必选方法
+        let codes = check_codes(
+            "接口 可算 ｛ 函数 算（自身）-》 整数 ｝\n\
+             结构 甲 ｛ 值：整数 ｝\n\
+             实现 可算 为 甲 ｛｝",
+        );
+        assert!(codes.iter().any(|c| c == "E2041"), "got: {:?}", codes);
+
+        // E2042: 违反泛型接口约束
+        let codes = check_codes(
+            "接口 可展 ｛ 函数 展（自身）-》 文本 ｝\n\
+             结构 狗 ｛ 名：文本 ｝\n\
+             函数 打印展《型：可展》（物：型）-》 文本 ｛ 返回 物。展（） ｝\n\
+             流程 主流程（）-》 文本 ｛ 返回 打印展（狗｛ 名：“旺财” ｝） ｝",
+        );
+        assert!(codes.iter().any(|c| c == "E2042"), "got: {:?}", codes);
+
+        // E2043: 泛型类型参数个数不匹配
+        let codes = check_codes(
+            "结构 盒《型》 ｛ 值：型 ｝\n\
+             函数 错用（甲：盒《整数，文本》）-》 整数 ｛ 返回 0 ｝",
+        );
+        assert!(codes.iter().any(|c| c == "E2043"), "got: {:?}", codes);
+
+        // E2045: 真实跨文件模块引入下，模块内可访问私有函数，模块外禁止访问私有函数
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "ling_p1_vis_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let lib_file = tmp_dir.join("工具库.ling");
+        let ok_main = tmp_dir.join("主_合法.ling");
+        let bad_main = tmp_dir.join("主_越权.ling");
+        std::fs::write(
+            &lib_file,
+            "私有 函数 秘密（）-》 整数 ｛ 返回 42 ｝\n\
+             公开 函数 公开口（）-》 整数 ｛ 返回 秘密（） ｝\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &ok_main,
+            "引入 “工具库.ling” 作为 工具库\n\
+             流程 主（）-》 整数 ｛ 返回 工具库。公开口（） ｝\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &bad_main,
+            "引入 “工具库.ling” 作为 工具库\n\
+             流程 主（）-》 整数 ｛ 返回 工具库。秘密（） ｝\n",
+        )
+        .unwrap();
+        let ok_prog = ling_parser::parse_str_with_imports(
+            &std::fs::read_to_string(&ok_main).unwrap(),
+            &ok_main,
+        )
+        .expect("ok_main should parse");
+        assert!(
+            ling_sema::check(&ok_prog).is_ok(),
+            "internal private call via public API should pass"
+        );
+        let bad_prog = ling_parser::parse_str_with_imports(
+            &std::fs::read_to_string(&bad_main).unwrap(),
+            &bad_main,
+        )
+        .expect("bad_main should parse");
+        let codes: Vec<String> = ling_sema::check(&bad_prog)
+            .unwrap_err()
+            .into_iter()
+            .map(|d| d.code.to_string())
+            .collect();
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        assert!(codes.iter().any(|c| c == "E2045"), "got: {:?}", codes);
+
+        // 函数类型实参不匹配检查
+        let codes = check_codes(
+            "函数 套用（值：整数，处理器：函数（整数）-》 整数）-》 整数 ｛ 返回 处理器（值） ｝\n\
+             函数 转字（甲：整数）-》 文本 ｛ 返回 转文本（甲） ｝\n\
+             流程 主（）-》 整数 ｛ 返回 套用（1，转字） ｝",
+        );
+        assert!(!codes.is_empty(), "expected function type mismatch error");
     }
 }

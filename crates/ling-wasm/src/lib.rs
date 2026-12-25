@@ -290,7 +290,7 @@ fn struct_to_sap(s: &StructDecl, all: &HashMap<String, &StructDecl>) -> SapType 
 fn type_expr_to_sap(ty: &TypeExpr, all: &HashMap<String, &StructDecl>) -> SapType {
     match ty {
         TypeExpr::Void => SapType::Optional(Box::new(SapType::Text)),
-        TypeExpr::Text | TypeExpr::Image | TypeExpr::File | TypeExpr::Map(_, _) => SapType::Text,
+        TypeExpr::Text | TypeExpr::Image | TypeExpr::File | TypeExpr::Map(_, _) | TypeExpr::Func { .. } => SapType::Text,
         TypeExpr::Int => SapType::Int,
         TypeExpr::Float => SapType::Float,
         TypeExpr::Bool => SapType::Bool,

@@ -3271,3 +3271,159 @@ const fs = require('fs');
     断言 包含（结果，“\"sapCat\":\"退款\"”）
     断言 包含（结果，“\"sapScore\":5”）
 ｝
+
+# ============================================================
+# 四、P1 升级：标准 WASI Preview 1 (wasi_snapshot_preview1.fd_write) 原生编译与实跑
+#   - 发射标准 Import Section (id=2)：导入 wasi_snapshot_preview1.fd_write(i32,i32,i32,i32)->i32
+#   - 导出 memory 与 _start()，在线性内存构造 iovec 直出 UTF-8 到 stdout (fd=1)
+# ============================================================
+
+函数 编译为WASI打印模块（消息：文本）-》 WASM编译结果 ｛
+    暂 ＝ 分配内存（长度（消息）× 4 ＋ 16）
+    字长 ＝ 写内存文本（暂，0，消息，假）－ 1
+    串字 ＝ 【】
+    位 ＝ 0
+    循环 位 《 字长 ｛
+        写W字节（串字，读内存整数（暂，位，1））
+        位 ＋＝ 1
+    ｝
+    释放内存（暂）
+
+    流 ＝ 【0，97，115，109，1，0，0，0】
+    # Type Section (id=1): type 0 = (i32,i32,i32,i32)->i32 (fd_write), type 1 = ()->() (_start)
+    型荷 ＝ 【2， 96，4，127，127，127，127，1，127， 96，0，0】
+    写W段（流，1，型荷）
+
+    # Import Section (id=2): wasi_snapshot_preview1.fd_write (func idx 0)
+    入荷 ＝ 【】
+    写ULEB128（入荷，1）
+    写W文本（入荷，“wasi_snapshot_preview1”）
+    写W文本（入荷，“fd_write”）
+    写W字节（入荷，0）
+    写ULEB128（入荷，0）
+    写W段（流，2，入荷）
+
+    # Function Section (id=3): func idx 1 = _start (type 1)
+    写W段（流，3，【1，1】）
+
+    # Memory Section (id=5): 1 page (64KB)
+    写W段（流，5，【1，0，1】）
+
+    # Export Section (id=7): memory + _start (func 1)
+    导荷 ＝ 【】
+    写ULEB128（导荷，2）
+    写W文本（导荷，“memory”）  写W字节（导荷，2）  写ULEB128（导荷，0）
+    写W文本（导荷，“_start”）  写W字节（导荷，0）  写ULEB128（导荷，1）
+    写W段（流，7，导荷）
+
+    # Code Section (id=10): _start 写入 iov[0]={ptr:1024, len:字长} 到偏移 0，调用 fd_write(1, 0, 1, 16)
+    体 ＝ 【0】
+    # i32.const 0; i32.const 1024; i32.store align=2 offset=0
+    写W字节（体，65）  写SLEB128（体，0）
+    写W字节（体，65）  写SLEB128（体，1024）
+    写W字节（体，54）  写ULEB128（体，2）  写ULEB128（体，0）
+    # i32.const 4; i32.const 字长; i32.store align=2 offset=0
+    写W字节（体，65）  写SLEB128（体，4）
+    写W字节（体，65）  写SLEB128（体，字长）
+    写W字节（体，54）  写ULEB128（体，2）  写ULEB128（体，0）
+    # call fd_write(1, 0, 1, 16); drop; end
+    写W字节（体，65）  写SLEB128（体，1）
+    写W字节（体，65）  写SLEB128（体，0）
+    写W字节（体，65）  写SLEB128（体，1）
+    写W字节（体，65）  写SLEB128（体，16）
+    写W字节（体，16）  写ULEB128（体，0）
+    写W字节（体，26）
+    写W字节（体，11）
+    码荷 ＝ 【】
+    写ULEB128（码荷，1）
+    写ULEB128（码荷，长度（体））
+    写W字节表（码荷，体）
+    写W段（流，10，码荷）
+
+    # Data Section (id=11): UTF-8 消息放在偏移 1024
+    数荷 ＝ 【】
+    写ULEB128（数荷，1）
+    写ULEB128（数荷，0）
+    写W字节（数荷，65）  写SLEB128（数荷，1024）  写W字节（数荷，11）
+    写ULEB128（数荷，长度（串字））
+    写W字节表（数荷，串字）
+    写W段（流，11，数荷）
+
+    返回 WASM编译结果 ｛
+        成功：真，
+        字节表：流，
+        函数数：2，
+        导出名表：【“memory”，“_start”】，
+        错误：“”
+    ｝
+｝
+
+函数 验收WASI标准输出（）-》 文本 ｛
+    果 ＝ 编译为WASI打印模块（“你好，灵语 WASI Preview 1！\n”）
+    若 ！果。成功 ｛ 返回 “WASI_FAIL” ｝
+    总长 ＝ 长度（果。字节表）
+    缓 ＝ 分配内存（总长）
+    位 ＝ 0
+    循环 位 《 总长 ｛
+        写内存整数（缓，位，果。字节表【位】，1）
+        位 ＋＝ 1
+    ｝
+    若 加载动态库（“kernel32.dll”）！＝ 0 ｛
+        柄 ＝ 调动态库（“kernel32.dll”，“CreateFileW”，“整数”，【“dist/test_wasi.wasm”，1073741824，0，0，2，128，0】，【“宽文本”，“整数”，“整数”，“指针”，“整数”，“整数”，“指针”】）
+        写数 ＝ 分配内存（8）
+        调动态库（“kernel32.dll”，“WriteFile”，“布尔”，【柄，缓，总长，写数，0】，【“指针”，“指针”，“整数”，“指针”，“指针”】）
+        调动态库（“kernel32.dll”，“CloseHandle”，“布尔”，【柄】，【“指针”】）
+        释放内存（写数）
+    ｝ 否则 ｛
+        标库 ＝ “libc.so.6”
+        若 加载动态库（“libSystem.B.dylib”）！＝ 0 ｛ 标库 ＝ “libSystem.B.dylib” ｝
+        档柄 ＝ 调动态库（标库，“fopen”，“指针”，【“dist/test_wasi.wasm”，“wb”】，【“文本”，“文本”】）
+        调动态库（标库，“fwrite”，“整数”，【缓，1，总长，档柄】，【“指针”，“整数”，“整数”，“指针”】）
+        调动态库（标库，“fclose”，“整数”，【档柄】，【“指针”】）
+    ｝
+    释放内存（缓）
+    脚本 ＝ 『
+const fs = require('fs');
+(async () => {
+  const bytes = fs.readFileSync('dist/test_wasi.wasm');
+  const valid = WebAssembly.validate(bytes);
+  let stdout = '';
+  let mem = null;
+  const { instance } = await WebAssembly.instantiate(bytes, {
+    wasi_snapshot_preview1: {
+      fd_write(fd, iovs, iovs_len, nwritten) {
+        const dv = new DataView(mem.buffer);
+        let total = 0;
+        for (let i = 0; i < iovs_len; i++) {
+          const ptr = dv.getUint32(iovs + i * 8, true);
+          const len = dv.getUint32(iovs + i * 8 + 4, true);
+          stdout += Buffer.from(mem.buffer, ptr, len).toString('utf8');
+          total += len;
+        }
+        dv.setUint32(nwritten, total, true);
+        return 0;
+      }
+    }
+  });
+  mem = instance.exports.memory;
+  instance.exports._start();
+  console.log(JSON.stringify({ valid, stdout: stdout.trim() }));
+})();
+』
+    写文件（“dist/verify_wasi.js”，脚本）
+    若 加载动态库（“msvcrt.dll”）！＝ 0 ｛
+        码 ＝ 调动态库（“msvcrt.dll”，“system”，“整数”，【“node dist\\verify_wasi.js > dist\\verify_wasi.out”】，【“文本”】）
+    ｝ 否则 ｛
+        标库 ＝ “libc.so.6”
+        若 加载动态库（“libSystem.B.dylib”）！＝ 0 ｛ 标库 ＝ “libSystem.B.dylib” ｝
+        码 ＝ 调动态库（标库，“system”，“整数”，【“node dist/verify_wasi.js > dist/verify_wasi.out”】，【“文本”】）
+    ｝
+    若 ！文件存在（“dist/verify_wasi.out”）｛ 返回 “WASI_NODE_FAIL” ｝
+    返回 读文件（“dist/verify_wasi.out”）
+｝
+
+测试 “WASM-5. P1深化：标准 WASI Preview 1 (wasi_snapshot_preview1.fd_write) Import Section + _start 实跑中文 stdout！” ｛
+    输入：验收WASI标准输出（）
+    断言 包含（结果，“\"valid\":true”）
+    断言 包含（结果，“你好，灵语 WASI Preview 1！”）
+｝

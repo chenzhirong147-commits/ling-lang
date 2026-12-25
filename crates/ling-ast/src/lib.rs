@@ -17,15 +17,43 @@ pub enum TopDecl {
     Tool(ToolDecl),
     Task(TaskDecl),
     Flow(FlowDecl),
+    Trait(TraitDecl),
     Impl(ImplDecl),
     Test(TestDecl),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TraitDecl {
+    pub name: String,
+    #[serde(default)]
+    pub type_params: Vec<String>,
+    #[serde(default)]
+    pub is_private: bool,
+    pub doc: Option<String>,
+    pub methods: Vec<TraitMethodDecl>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TraitMethodDecl {
+    pub name: String,
+    pub doc: Option<String>,
+    pub params: Vec<Param>,
+    pub ret_ty: TypeExpr,
+    #[serde(default)]
+    pub default_body: Option<Vec<Stmt>>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ImplDecl {
+    #[serde(default)]
+    pub trait_name: Option<String>,
     pub target: String,
     #[serde(default)]
     pub type_params: Vec<String>,
+    #[serde(default)]
+    pub type_bounds: Vec<(String, String)>,
     pub methods: Vec<FlowDecl>,
     pub span: Span,
 }
@@ -42,6 +70,10 @@ pub struct TypeAliasDecl {
     pub name: String,
     #[serde(default)]
     pub type_params: Vec<String>,
+    #[serde(default)]
+    pub type_bounds: Vec<(String, String)>,
+    #[serde(default)]
+    pub is_private: bool,
     pub doc: Option<String>,
     pub ty: TypeExpr,
     pub span: Span,
@@ -50,6 +82,8 @@ pub struct TypeAliasDecl {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConstDecl {
     pub name: String,
+    #[serde(default)]
+    pub is_private: bool,
     pub ty: Option<TypeExpr>,
     pub value: Expr,
     pub span: Span,
@@ -81,6 +115,10 @@ pub struct StructDecl {
     pub name: String,
     #[serde(default)]
     pub type_params: Vec<String>,
+    #[serde(default)]
+    pub type_bounds: Vec<(String, String)>,
+    #[serde(default)]
+    pub is_private: bool,
     pub doc: Option<String>,
     pub fields: Vec<FieldDecl>,
     pub span: Span,
@@ -97,6 +135,8 @@ pub struct FieldDecl {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolDecl {
     pub name: String,
+    #[serde(default)]
+    pub is_private: bool,
     pub doc: Option<String>,
     pub params: Vec<Param>,
     pub ret_ty: Option<TypeExpr>,
@@ -107,6 +147,8 @@ pub struct ToolDecl {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskDecl {
     pub name: String,
+    #[serde(default)]
+    pub is_private: bool,
     pub doc: Option<String>,
     pub params: Vec<Param>,
     pub ret_ty: TypeExpr,
@@ -119,6 +161,10 @@ pub struct FlowDecl {
     pub name: String,
     #[serde(default)]
     pub type_params: Vec<String>,
+    #[serde(default)]
+    pub type_bounds: Vec<(String, String)>,
+    #[serde(default)]
+    pub is_private: bool,
     pub doc: Option<String>,
     pub params: Vec<Param>,
     pub ret_ty: TypeExpr,
@@ -182,6 +228,10 @@ pub enum TypeExpr {
     Map(Box<TypeExpr>, Box<TypeExpr>),
     Optional(Box<TypeExpr>),
     Union(Vec<TypeExpr>),
+    Func {
+        params: Vec<TypeExpr>,
+        ret: Box<TypeExpr>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -273,6 +323,12 @@ pub enum Stmt {
 pub struct MatchArm {
     /// None 表示 `默认` 分支
     pub pattern: Option<Expr>,
+    /// 或模式追加分支（如 `1 、 2 、 3` 中的 `2`, `3`）
+    #[serde(default)]
+    pub or_patterns: Vec<Expr>,
+    /// 可选守卫条件（如 `分支 若 条件 ｛ ... ｝`）
+    #[serde(default)]
+    pub guard: Option<Expr>,
     pub body: Vec<Stmt>,
     pub span: Span,
 }
@@ -311,6 +367,8 @@ pub enum ExprKind {
     Range {
         start: Box<Expr>,
         end: Box<Expr>,
+        #[serde(default)]
+        inclusive: bool,
     },
     Index {
         target: Box<Expr>,
@@ -347,9 +405,13 @@ pub enum ExprKind {
         concurrency: Option<Box<Expr>>,
         body: Vec<Stmt>,
     },
-    /// 一等公民匿名函数 / 闭包：`函数（甲，乙）-》 表达式` 或 `函数（甲）｛ ... ｝`
+    /// 一等公民匿名函数 / 闭包：`函数（甲：整数，乙）-》 表达式` 或 `函数（甲：整数）-》 整数 ｛ ... ｝`
     Lambda {
         params: Vec<String>,
+        #[serde(default)]
+        param_types: Vec<Option<TypeExpr>>,
+        #[serde(default)]
+        ret_ty: Option<TypeExpr>,
         body: Vec<Stmt>,
     },
 }
@@ -365,6 +427,7 @@ pub struct CallArg {
 pub enum UnaryOp {
     Neg,
     Not,
+    BitNot,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -374,6 +437,10 @@ pub enum BinOp {
     Mul,
     Div,
     Mod,
+    Pow,
+    BitAnd,
+    BitOr,
+    BitXor,
     Coalesce,
     Eq,
     Ne,

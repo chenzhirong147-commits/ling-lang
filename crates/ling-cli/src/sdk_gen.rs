@@ -245,6 +245,7 @@ fn py_type(ty: &TypeExpr) -> String {
                 items.iter().map(py_type).collect::<Vec<_>>().join(" | ")
             }
         }
+        TypeExpr::Func { .. } => "Any".into(),
     }
 }
 
@@ -268,6 +269,16 @@ fn ts_type(ty: &TypeExpr) -> String {
         TypeExpr::Map(k, v) => format!("Record<{}, {}>", ts_type(k), ts_type(v)),
         TypeExpr::Optional(inner) => format!("{} | null", ts_type(inner)),
         TypeExpr::Union(items) => items.iter().map(ts_type).collect::<Vec<_>>().join(" | "),
+        TypeExpr::Func { params, ret } => format!(
+            "({}) => {}",
+            params
+                .iter()
+                .enumerate()
+                .map(|(i, p)| format!("a{}: {}", i, ts_type(p)))
+                .collect::<Vec<_>>()
+                .join(", "),
+            ts_type(ret)
+        ),
     }
 }
 
@@ -286,6 +297,7 @@ fn zod_type(ty: &TypeExpr) -> String {
         TypeExpr::List(inner) => format!("z.array({})", zod_type(inner)),
         TypeExpr::Map(_, v) => format!("z.record(z.string(), {})", zod_type(v)),
         TypeExpr::Optional(inner) => format!("{}.nullable()", zod_type(inner)),
+        TypeExpr::Func { .. } => "z.any()".into(),
         TypeExpr::Union(items) => {
             if items.iter().all(|i| matches!(i, TypeExpr::Literal(_))) {
                 let lits: Vec<String> = items

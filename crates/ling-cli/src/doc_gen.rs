@@ -49,6 +49,7 @@ pub fn generate_docs(input_path: &Path, html_mode: bool) -> Result<String, Strin
 
         let mut consts = Vec::new();
         let mut types = Vec::new();
+        let mut traits = Vec::new();
         let mut structs = Vec::new();
         let mut impls = Vec::new();
         let mut tasks = Vec::new();
@@ -59,6 +60,7 @@ pub fn generate_docs(input_path: &Path, html_mode: bool) -> Result<String, Strin
             match decl {
                 TopDecl::Const(c) => consts.push(c),
                 TopDecl::TypeAlias(t) => types.push(t),
+                TopDecl::Trait(tr) => traits.push(tr),
                 TopDecl::Struct(s) => structs.push(s),
                 TopDecl::Impl(im) => impls.push(im),
                 TopDecl::Task(t) => tasks.push(t),
@@ -116,11 +118,44 @@ pub fn generate_docs(input_path: &Path, html_mode: bool) -> Result<String, Strin
             }
         }
 
+        if !traits.is_empty() {
+            md.push_str("### 接口（`接口`）\n\n");
+            for tr in traits {
+                let tp = fmt_type_params(&tr.type_params);
+                md.push_str(&format!("#### `接口 {}{}`\n\n", tr.name, tp));
+                if let Some(ref doc) = tr.doc {
+                    md.push_str(&format!("{}\n\n", doc));
+                }
+                for m in &tr.methods {
+                    let suffix = if m.default_body.is_some() {
+                        "（含默认实现）"
+                    } else {
+                        ""
+                    };
+                    md.push_str(&format!(
+                        "- `函数 {}（{}）-》 {}`{}\n",
+                        m.name,
+                        fmt_params(&m.params),
+                        fmt_type(&m.ret_ty),
+                        suffix
+                    ));
+                    if let Some(ref doc) = m.doc {
+                        md.push_str(&format!("  - {}\n", doc.replace('\n', " ")));
+                    }
+                }
+                md.push('\n');
+            }
+        }
+
         if !impls.is_empty() {
             md.push_str("### 绑定方法（`实现`）\n\n");
             for im in impls {
                 let tp = fmt_type_params(&im.type_params);
-                md.push_str(&format!("#### `实现 {}{}`\n\n", im.target, tp));
+                if let Some(ref tr_name) = im.trait_name {
+                    md.push_str(&format!("#### `实现 {} 为 {}{}`\n\n", tr_name, im.target, tp));
+                } else {
+                    md.push_str(&format!("#### `实现 {}{}`\n\n", im.target, tp));
+                }
                 for m in &im.methods {
                     md.push_str(&format!(
                         "- `函数 {}{}（{}）-》 {}`\n",
@@ -270,6 +305,11 @@ fn fmt_type(ty: &TypeExpr) -> String {
         TypeExpr::Map(k, v) => format!("映射《{}，{}》", fmt_type(k), fmt_type(v)),
         TypeExpr::Optional(inner) => format!("{}？", fmt_type(inner)),
         TypeExpr::Union(items) => items.iter().map(fmt_type).collect::<Vec<_>>().join(" 、 "),
+        TypeExpr::Func { params, ret } => format!(
+            "函数（{}）-》 {}",
+            params.iter().map(fmt_type).collect::<Vec<_>>().join("，"),
+            fmt_type(ret)
+        ),
     }
 }
 

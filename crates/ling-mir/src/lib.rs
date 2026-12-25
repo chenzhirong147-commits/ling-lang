@@ -473,8 +473,11 @@ pub fn lower(program: &Program, sema: &SemaInfo) -> MirModule {
                 builder.lower_stmts(&f.body);
                 module.functions.push(builder.finish());
             }
+            TopDecl::Trait(_) => {}
             TopDecl::Impl(im) => {
+                let mut lowered_names = std::collections::HashSet::new();
                 for m in &im.methods {
+                    lowered_names.insert(m.name.clone());
                     let mangled = format!("__方法_{}_{}", im.target, m.name);
                     let mut builder = FuncBuilder::new(
                         mangled,
@@ -487,6 +490,35 @@ pub fn lower(program: &Program, sema: &SemaInfo) -> MirModule {
                     builder.init_top_consts(&top_consts);
                     builder.lower_stmts(&m.body);
                     module.functions.push(builder.finish());
+                }
+                // 同步生成接口自带默认方法（若实现块未覆盖）
+                if let Some(ref tr_name) = im.trait_name {
+                    if let Some(tr_decl) = sema.traits.get(tr_name) {
+                        for tm in &tr_decl.methods {
+                            if !lowered_names.contains(&tm.name) {
+                                if let Some(ref def_body) = tm.default_body {
+                                    let mangled = format!("__方法_{}_{}", im.target, tm.name);
+                                    let mut params = tm.params.clone();
+                                    if let Some(first) = params.first_mut() {
+                                        if first.name == "自身" {
+                                            first.ty = TypeExpr::Named(im.target.clone());
+                                        }
+                                    }
+                                    let mut builder = FuncBuilder::new(
+                                        mangled,
+                                        params.iter().map(|p| p.name.clone()).collect(),
+                                        sema,
+                                        &mut extra_funcs,
+                                        &mut par_counter,
+                                    );
+                                    builder.record_param_types(&params);
+                                    builder.init_top_consts(&top_consts);
+                                    builder.lower_stmts(def_body);
+                                    module.functions.push(builder.finish());
+                                }
+                            }
+                        }
+                    }
                 }
             }
             TopDecl::Test(t) => {
@@ -893,39 +925,39 @@ impl<'a> FuncBuilder<'a> {
                     for (idx, arm) in arms.iter().enumerate() {
                         let is_last = idx + 1 == arms.len();
                         if let Some(pat) = &arm.pattern {
-                            if let Some((variant_name, bindings)) =
-                                self.extract_adt_match_pattern(pat)
-                            {
-                                let eq_reg = self.alloc_reg();
-                                self.emit(MirInst::EnumIsVariant {
-                                    dst: eq_reg,
-                                    value: tgt_reg,
-                                    variant: variant_name,
-                                });
-                                let arm_bb = self.new_block();
-                                let next_bb = if is_last { merge_bb } else { self.new_block() };
-                                self.terminate(Terminator::Branch {
-                                    cond: eq_reg,
-                                    then_bb: arm_bb,
-                                    else_bb: next_bb,
-                                });
-                                self.switch_to(arm_bb);
-                                // 解构绑定变体载荷字段到本分支局部变量
+                            let arm_bb = self.new_block();
+                            let next_bb = if is_last { merge_bb } else { self.new_block() };
+
+                            let mut all_pats: Vec<&Expr> = vec![pat];
+                            all_pats.extend(arm.or_patterns.iter());
+
+                            if all_pats.len() == 1 {
+                                let mut bindings: Vec<(String, Reg)> = Vec::new();
+                                self.lower_match_pattern(
+                                    tgt_reg,
+                                    pat,
+                                    false,
+                                    next_bb,
+                                    &mut bindings,
+                                );
+                                // 将模式绑定写入变量表以供守卫与分支体使用
                                 let mut saved_vars = Vec::new();
-                                for (fidx, bname) in bindings.iter().enumerate() {
-                                    if bname != "_" {
-                                        let freg = self.alloc_reg();
-                                        self.emit(MirInst::EnumField {
-                                            dst: freg,
-                                            value: tgt_reg,
-                                            index: fidx,
-                                        });
-                                        let prev = self.vars.insert(bname.clone(), freg);
-                                        saved_vars.push((bname.clone(), prev));
-                                    }
+                                for (bname, breg) in bindings {
+                                    let prev = self.vars.insert(bname.clone(), breg);
+                                    saved_vars.push((bname, prev));
                                 }
+                                if let Some(ref g) = arm.guard {
+                                    let g_reg = self.lower_expr(g);
+                                    self.terminate(Terminator::Branch {
+                                        cond: g_reg,
+                                        then_bb: arm_bb,
+                                        else_bb: next_bb,
+                                    });
+                                } else {
+                                    self.terminate(Terminator::Jump { target: arm_bb });
+                                }
+                                self.switch_to(arm_bb);
                                 self.lower_stmts(&arm.body);
-                                // 恢复外层同名变量绑定，避免分支解构泄漏覆盖外层
                                 for (bname, prev) in saved_vars {
                                     if let Some(old_r) = prev {
                                         self.vars.insert(bname, old_r);
@@ -933,6 +965,67 @@ impl<'a> FuncBuilder<'a> {
                                         self.vars.remove(&bname);
                                     }
                                 }
+                            } else {
+                                // 或模式 `pat1 、 pat2 、 ...`：任一命中即跳入 guard/arm_bb
+                                let guard_bb = if arm.guard.is_some() {
+                                    self.new_block()
+                                } else {
+                                    arm_bb
+                                };
+                                for (pidx, p) in all_pats.iter().enumerate() {
+                                    let alt_fail_bb = if pidx + 1 == all_pats.len() {
+                                        next_bb
+                                    } else {
+                                        self.new_block()
+                                    };
+                                    let mut dummy_bindings = Vec::new();
+                                    self.lower_match_pattern(
+                                        tgt_reg,
+                                        p,
+                                        false,
+                                        alt_fail_bb,
+                                        &mut dummy_bindings,
+                                    );
+                                    self.terminate(Terminator::Jump { target: guard_bb });
+                                    if pidx + 1 < all_pats.len() {
+                                        self.switch_to(alt_fail_bb);
+                                    }
+                                }
+                                if let Some(ref g) = arm.guard {
+                                    self.switch_to(guard_bb);
+                                    let g_reg = self.lower_expr(g);
+                                    self.terminate(Terminator::Branch {
+                                        cond: g_reg,
+                                        then_bb: arm_bb,
+                                        else_bb: next_bb,
+                                    });
+                                }
+                                self.switch_to(arm_bb);
+                                self.lower_stmts(&arm.body);
+                            }
+
+                            if !self.terminated {
+                                any_falls = true;
+                                self.terminate(Terminator::Jump { target: merge_bb });
+                            }
+                            if !is_last {
+                                self.switch_to(next_bb);
+                            } else {
+                                any_falls = true;
+                            }
+                        } else {
+                            // `默认` 分支（同样支持可选守卫）
+                            if let Some(ref g) = arm.guard {
+                                let g_reg = self.lower_expr(g);
+                                let arm_bb = self.new_block();
+                                let next_bb = if is_last { merge_bb } else { self.new_block() };
+                                self.terminate(Terminator::Branch {
+                                    cond: g_reg,
+                                    then_bb: arm_bb,
+                                    else_bb: next_bb,
+                                });
+                                self.switch_to(arm_bb);
+                                self.lower_stmts(&arm.body);
                                 if !self.terminated {
                                     any_falls = true;
                                     self.terminate(Terminator::Jump { target: merge_bb });
@@ -943,41 +1036,13 @@ impl<'a> FuncBuilder<'a> {
                                     any_falls = true;
                                 }
                             } else {
-                                let pat_reg = self.lower_expr(pat);
-                                let eq_reg = self.alloc_reg();
-                                self.emit(MirInst::Binary {
-                                    dst: eq_reg,
-                                    op: BinOp::Eq,
-                                    left: tgt_reg,
-                                    right: pat_reg,
-                                });
-                                let arm_bb = self.new_block();
-                                let next_bb = if is_last { merge_bb } else { self.new_block() };
-                                self.terminate(Terminator::Branch {
-                                    cond: eq_reg,
-                                    then_bb: arm_bb,
-                                    else_bb: next_bb,
-                                });
-                                self.switch_to(arm_bb);
                                 self.lower_stmts(&arm.body);
                                 if !self.terminated {
                                     any_falls = true;
                                     self.terminate(Terminator::Jump { target: merge_bb });
                                 }
-                                if !is_last {
-                                    self.switch_to(next_bb);
-                                } else {
-                                    any_falls = true;
-                                }
+                                break;
                             }
-                        } else {
-                            // `默认` 分支直接执行
-                            self.lower_stmts(&arm.body);
-                            if !self.terminated {
-                                any_falls = true;
-                                self.terminate(Terminator::Jump { target: merge_bb });
-                            }
-                            break;
                         }
                     }
 
@@ -1504,9 +1569,25 @@ impl<'a> FuncBuilder<'a> {
                 });
                 dst
             }
-            ExprKind::Range { start, end } => {
+            ExprKind::Range {
+                start,
+                end,
+                inclusive,
+            } => {
                 let s = self.lower_expr(start);
-                let e = self.lower_expr(end);
+                let mut e = self.lower_expr(end);
+                if *inclusive {
+                    let one = self.alloc_reg();
+                    self.emit(MirInst::ConstInt { dst: one, value: 1 });
+                    let inc = self.alloc_reg();
+                    self.emit(MirInst::Binary {
+                        dst: inc,
+                        op: BinOp::Add,
+                        left: e,
+                        right: one,
+                    });
+                    e = inc;
+                }
                 let dst = self.alloc_reg();
                 self.emit(MirInst::CallBuiltin {
                     dst,
@@ -1776,7 +1857,7 @@ impl<'a> FuncBuilder<'a> {
                 });
                 dst
             }
-            ExprKind::Lambda { params, body } => {
+            ExprKind::Lambda { params, body, .. } => {
                 // 捕获外层作用域中不与参数同名的全部变量
                 let mut cap_pairs: Vec<(String, Reg)> = self
                     .vars
@@ -2124,6 +2205,159 @@ impl<'a> FuncBuilder<'a> {
         self.switch_to(cont_bb);
     }
 
+    /// 递归降级嵌套模式（支持多层 ADT 解构、字面量/变量子模式、范围模式 `a..b` / `a..=b`）
+    fn lower_match_pattern(
+        &mut self,
+        val_reg: Reg,
+        pat: &Expr,
+        in_subpattern: bool,
+        fail_bb: BlockId,
+        bindings: &mut Vec<(String, Reg)>,
+    ) {
+        match &pat.kind {
+            ExprKind::Ident(name) if name == "_" => {}
+            ExprKind::Ident(name) if self.sema.enum_variants.contains_key(name) => {
+                let eq = self.alloc_reg();
+                self.emit(MirInst::EnumIsVariant {
+                    dst: eq,
+                    value: val_reg,
+                    variant: name.clone(),
+                });
+                let ok_bb = self.new_block();
+                self.terminate(Terminator::Branch {
+                    cond: eq,
+                    then_bb: ok_bb,
+                    else_bb: fail_bb,
+                });
+                self.switch_to(ok_bb);
+            }
+            ExprKind::Ident(name) if in_subpattern => {
+                bindings.push((name.clone(), val_reg));
+            }
+            ExprKind::FieldAccess { object, field } => {
+                if let ExprKind::Ident(ename) = &object.kind {
+                    let qual = format!("{}.{}", ename, field);
+                    if self.sema.enum_variants.contains_key(&qual) {
+                        let eq = self.alloc_reg();
+                        self.emit(MirInst::EnumIsVariant {
+                            dst: eq,
+                            value: val_reg,
+                            variant: field.clone(),
+                        });
+                        let ok_bb = self.new_block();
+                        self.terminate(Terminator::Branch {
+                            cond: eq,
+                            then_bb: ok_bb,
+                            else_bb: fail_bb,
+                        });
+                        self.switch_to(ok_bb);
+                        return;
+                    }
+                }
+                let pat_reg = self.lower_expr(pat);
+                let eq = self.alloc_reg();
+                self.emit(MirInst::Binary {
+                    dst: eq,
+                    op: BinOp::Eq,
+                    left: val_reg,
+                    right: pat_reg,
+                });
+                let ok_bb = self.new_block();
+                self.terminate(Terminator::Branch {
+                    cond: eq,
+                    then_bb: ok_bb,
+                    else_bb: fail_bb,
+                });
+                self.switch_to(ok_bb);
+            }
+            ExprKind::Call { callee, args, .. }
+                if self.sema.enum_variants.contains_key(callee) =>
+            {
+                let short_v = callee
+                    .rsplit_once('.')
+                    .map(|(_, v)| v)
+                    .unwrap_or(callee)
+                    .to_string();
+                let eq = self.alloc_reg();
+                self.emit(MirInst::EnumIsVariant {
+                    dst: eq,
+                    value: val_reg,
+                    variant: short_v,
+                });
+                let ok_bb = self.new_block();
+                self.terminate(Terminator::Branch {
+                    cond: eq,
+                    then_bb: ok_bb,
+                    else_bb: fail_bb,
+                });
+                self.switch_to(ok_bb);
+                for (fidx, a) in args.iter().enumerate() {
+                    let freg = self.alloc_reg();
+                    self.emit(MirInst::EnumField {
+                        dst: freg,
+                        value: val_reg,
+                        index: fidx,
+                    });
+                    self.lower_match_pattern(freg, &a.value, true, fail_bb, bindings);
+                }
+            }
+            ExprKind::Range {
+                start,
+                end,
+                inclusive,
+            } => {
+                let s_reg = self.lower_expr(start);
+                let e_reg = self.lower_expr(end);
+                let ge_reg = self.alloc_reg();
+                self.emit(MirInst::Binary {
+                    dst: ge_reg,
+                    op: BinOp::Ge,
+                    left: val_reg,
+                    right: s_reg,
+                });
+                let check_hi_bb = self.new_block();
+                self.terminate(Terminator::Branch {
+                    cond: ge_reg,
+                    then_bb: check_hi_bb,
+                    else_bb: fail_bb,
+                });
+                self.switch_to(check_hi_bb);
+                let hi_reg = self.alloc_reg();
+                self.emit(MirInst::Binary {
+                    dst: hi_reg,
+                    op: if *inclusive { BinOp::Le } else { BinOp::Lt },
+                    left: val_reg,
+                    right: e_reg,
+                });
+                let ok_bb = self.new_block();
+                self.terminate(Terminator::Branch {
+                    cond: hi_reg,
+                    then_bb: ok_bb,
+                    else_bb: fail_bb,
+                });
+                self.switch_to(ok_bb);
+            }
+            _ => {
+                let pat_reg = self.lower_expr(pat);
+                let eq = self.alloc_reg();
+                self.emit(MirInst::Binary {
+                    dst: eq,
+                    op: BinOp::Eq,
+                    left: val_reg,
+                    right: pat_reg,
+                });
+                let ok_bb = self.new_block();
+                self.terminate(Terminator::Branch {
+                    cond: eq,
+                    then_bb: ok_bb,
+                    else_bb: fail_bb,
+                });
+                self.switch_to(ok_bb);
+            }
+        }
+    }
+
+    #[allow(dead_code)]
     fn extract_adt_match_pattern(&self, pat: &Expr) -> Option<(String, Vec<String>)> {
         match &pat.kind {
             ExprKind::Call { callee, args, .. } => {

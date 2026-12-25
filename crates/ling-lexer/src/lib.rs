@@ -63,16 +63,22 @@ pub enum TokenKind {
     Semi,     // ; / ；
     Dot,      // . / 。
     DotDot,   // .. / 。。 / ……
+    DotDotEq, // ..= / 。。＝ / ……＝
     Arrow,            // -> / -》 / —》 / →
     Question,         // ? / ？
     QuestionQuestion, // ?? / ？？
     QuestionDot,      // ?. / ？。
     Pipe,             // | / 、
+    FullPipe,         // ｜（按位或）
+    Amp,              // & / ＆（按位与）
+    Caret,            // ^ / ＾（按位异或）
+    Tilde,            // ~ / ～（按位取反）
     Plus,             // + / ＋
     PlusEq,           // += / ＋=
     Minus,            // - / －
     MinusEq,          // -= / －=
     Star,             // * / ×
+    StarStar,         // ** / ××（幂运算）
     StarEq,           // *= / ×=
     Slash,            // / / ÷
     SlashEq,          // /= / ÷=
@@ -320,13 +326,23 @@ impl<'a> Lexer<'a> {
                     if self.peek_char() == Some('…') {
                         self.advance_char();
                     }
-                    Some(TokenKind::DotDot)
+                    if matches!(self.peek_char(), Some('=') | Some('＝')) {
+                        self.advance_char();
+                        Some(TokenKind::DotDotEq)
+                    } else {
+                        Some(TokenKind::DotDot)
+                    }
                 }
                 '。' => {
                     self.advance_char();
                     if self.peek_char() == Some('。') {
                         self.advance_char();
-                        Some(TokenKind::DotDot)
+                        if matches!(self.peek_char(), Some('=') | Some('＝')) {
+                            self.advance_char();
+                            Some(TokenKind::DotDotEq)
+                        } else {
+                            Some(TokenKind::DotDot)
+                        }
                     } else {
                         Some(TokenKind::Dot)
                     }
@@ -365,6 +381,9 @@ impl<'a> Lexer<'a> {
                     if matches!(self.peek_char(), Some('=') | Some('＝')) {
                         self.advance_char();
                         Some(TokenKind::StarEq)
+                    } else if matches!(self.peek_char(), Some('*') | Some('×')) {
+                        self.advance_char();
+                        Some(TokenKind::StarStar)
                     } else {
                         Some(TokenKind::Star)
                     }
@@ -441,13 +460,20 @@ impl<'a> Lexer<'a> {
                         self.advance_char();
                         Some(TokenKind::AndAnd)
                     } else {
-                        self.diagnostics.push(Diagnostic::error(
-                            "E0001",
-                            "单独的 '&' 无效，逻辑与请使用 '&&' 或 '＆＆'",
-                            Span::new(start, self.pos),
-                        ));
-                        None
+                        Some(TokenKind::Amp)
                     }
+                }
+                '｜' => {
+                    self.advance_char();
+                    Some(TokenKind::FullPipe)
+                }
+                '^' | '＾' => {
+                    self.advance_char();
+                    Some(TokenKind::Caret)
+                }
+                '~' | '～' => {
+                    self.advance_char();
+                    Some(TokenKind::Tilde)
                 }
                 '{' | '}' | '(' | ')' | '[' | ']' | ':' | ',' | ';' | '.' | '?' | '!' | '<' | '>' | '|' => {
                     self.advance_char();
@@ -547,9 +573,45 @@ impl<'a> Lexer<'a> {
                         'n' => buf.push('\n'),
                         'r' => buf.push('\r'),
                         't' => buf.push('\t'),
+                        '0' => buf.push('\0'),
                         '\\' => buf.push('\\'),
                         '"' => buf.push('"'),
                         '”' => buf.push('”'),
+                        'x' => {
+                            let mut hex = String::new();
+                            for _ in 0..2 {
+                                if let Some(h) = self.peek_char() {
+                                    if h.is_ascii_hexdigit() {
+                                        hex.push(h);
+                                        self.advance_char();
+                                    }
+                                }
+                            }
+                            if let Ok(b) = u8::from_str_radix(&hex, 16) {
+                                buf.push(b as char);
+                            }
+                        }
+                        'u' => {
+                            if matches!(self.peek_char(), Some('{') | Some('｛')) {
+                                self.advance_char();
+                                let mut hex = String::new();
+                                while let Some(h) = self.peek_char() {
+                                    if matches!(h, '}' | '｝') {
+                                        self.advance_char();
+                                        break;
+                                    }
+                                    if h.is_ascii_hexdigit() {
+                                        hex.push(h);
+                                    }
+                                    self.advance_char();
+                                }
+                                if let Ok(code) = u32::from_str_radix(&hex, 16) {
+                                    if let Some(uc) = char::from_u32(code) {
+                                        buf.push(uc);
+                                    }
+                                }
+                            }
+                        }
                         other => {
                             buf.push('\\');
                             buf.push(other);
@@ -578,9 +640,52 @@ impl<'a> Lexer<'a> {
 
     fn lex_number(&mut self) -> Token {
         let start = self.pos;
+        if self.peek_char() == Some('0') {
+            if let Some(prefix) = self.peek_second_char() {
+                let radix = match prefix {
+                    'x' | 'X' => Some(16),
+                    'b' | 'B' => Some(2),
+                    'o' | 'O' => Some(8),
+                    _ => None,
+                };
+                if let Some(r) = radix {
+                    self.advance_char();
+                    self.advance_char();
+                    let digits_start = self.pos;
+                    while let Some(ch) = self.peek_char() {
+                        if ch == '_' || ch.is_digit(r) {
+                            self.advance_char();
+                        } else {
+                            break;
+                        }
+                    }
+                    let clean: String = self.src[digits_start..self.pos]
+                        .chars()
+                        .filter(|&c| c != '_')
+                        .collect();
+                    let span = Span::new(start, self.pos);
+                    let kind = match i64::from_str_radix(&clean, r) {
+                        Ok(v) => TokenKind::Int(v),
+                        Err(_) => {
+                            self.diagnostics.push(Diagnostic::error(
+                                "E0003",
+                                format!(
+                                    "进制整数字面量 '{}' 无效或超出 64 位范围",
+                                    &self.src[start..self.pos]
+                                ),
+                                span,
+                            ));
+                            TokenKind::Int(0)
+                        }
+                    };
+                    return Token { kind, span };
+                }
+            }
+        }
+
         let mut is_float = false;
         while let Some(ch) = self.peek_char() {
-            if ch.is_ascii_digit() {
+            if ch.is_ascii_digit() || ch == '_' {
                 self.advance_char();
             } else if ch == '.' && self.peek_second_char().is_some_and(|c| c.is_ascii_digit()) {
                 if is_float {
@@ -588,17 +693,28 @@ impl<'a> Lexer<'a> {
                 }
                 is_float = true;
                 self.advance_char();
+            } else if (ch == 'e' || ch == 'E')
+                && self
+                    .peek_second_char()
+                    .is_some_and(|c| c.is_ascii_digit() || c == '+' || c == '-')
+            {
+                is_float = true;
+                self.advance_char();
+                if matches!(self.peek_char(), Some('+') | Some('-')) {
+                    self.advance_char();
+                }
             } else {
                 break;
             }
         }
         let text = &self.src[start..self.pos];
+        let clean: String = text.chars().filter(|&c| c != '_').collect();
         if !is_float && (self.peek_char() == Some('秒') || self.peek_char() == Some('次')) {
             self.advance_char();
         }
         let span = Span::new(start, self.pos);
         let kind = if is_float {
-            match text.parse::<f64>() {
+            match clean.parse::<f64>() {
                 Ok(v) if v.is_finite() => TokenKind::Float(v),
                 _ => {
                     self.diagnostics.push(Diagnostic::error(
@@ -610,7 +726,7 @@ impl<'a> Lexer<'a> {
                 }
             }
         } else {
-            match text.parse::<i64>() {
+            match clean.parse::<i64>() {
                 Ok(v) => TokenKind::Int(v),
                 Err(_) => {
                     self.diagnostics.push(Diagnostic::error(

@@ -246,6 +246,9 @@ fn prefix_program_namespace(prog: &mut Program, alias: &str) {
             TopDecl::Flow(f) => {
                 locals.insert(f.name.clone());
             }
+            TopDecl::Trait(tr) => {
+                locals.insert(tr.name.clone());
+            }
             TopDecl::Impl(_) | TopDecl::Import(_) | TopDecl::Test(_) => {}
         }
     }
@@ -319,7 +322,27 @@ fn prefix_program_namespace(prog: &mut Program, alias: &str) {
                 rewrite_type_ns(&mut f.ret_ty, &locals, alias);
                 rewrite_stmts_ns(&mut f.body, &locals, alias);
             }
+            TopDecl::Trait(tr) => {
+                tr.name = qual(&tr.name);
+                for m in &mut tr.methods {
+                    for p in &mut m.params {
+                        rewrite_type_ns(&mut p.ty, &locals, alias);
+                        if let Some(def) = &mut p.default {
+                            rewrite_expr_ns(def, &locals, alias);
+                        }
+                    }
+                    rewrite_type_ns(&mut m.ret_ty, &locals, alias);
+                    if let Some(body) = &mut m.default_body {
+                        rewrite_stmts_ns(body, &locals, alias);
+                    }
+                }
+            }
             TopDecl::Impl(im) => {
+                if let Some(tn) = &mut im.trait_name {
+                    if locals.contains(tn.as_str()) {
+                        *tn = qual(tn);
+                    }
+                }
                 if locals.contains(im.target.as_str()) {
                     im.target = qual(&im.target);
                 }
@@ -384,6 +407,12 @@ fn rewrite_type_ns(ty: &mut TypeExpr, locals: &HashSet<String>, alias: &str) {
                 rewrite_type_ns(it, locals, alias);
             }
         }
+        TypeExpr::Func { params, ret } => {
+            for p in params {
+                rewrite_type_ns(p, locals, alias);
+            }
+            rewrite_type_ns(ret, locals, alias);
+        }
         _ => {}
     }
 }
@@ -421,6 +450,12 @@ fn rewrite_stmts_ns(stmts: &mut [Stmt], locals: &HashSet<String>, alias: &str) {
                 for arm in arms {
                     if let Some(pat) = &mut arm.pattern {
                         rewrite_expr_ns(pat, locals, alias);
+                    }
+                    for op in &mut arm.or_patterns {
+                        rewrite_expr_ns(op, locals, alias);
+                    }
+                    if let Some(g) = &mut arm.guard {
+                        rewrite_expr_ns(g, locals, alias);
                     }
                     rewrite_stmts_ns(&mut arm.body, locals, alias);
                 }
@@ -548,7 +583,7 @@ fn rewrite_expr_ns(expr: &mut Expr, locals: &HashSet<String>, alias: &str) {
         ExprKind::Lambda { body, .. } => {
             rewrite_stmts_ns(body, locals, alias);
         }
-        ExprKind::Range { start, end } => {
+        ExprKind::Range { start, end, .. } => {
             rewrite_expr_ns(start, locals, alias);
             rewrite_expr_ns(end, locals, alias);
         }
@@ -739,7 +774,7 @@ impl Parser {
                 | TokenKind::KwTask
                 | TokenKind::KwFlow
                 | TokenKind::KwTest => break,
-                TokenKind::Ident(ref s) if s == "实现" => break,
+                TokenKind::Ident(ref s) if s == "实现" || s == "接口" || s == "私有" || s == "公开" => break,
                 _ => {
                     self.advance();
                 }
@@ -748,17 +783,55 @@ impl Parser {
     }
 
     fn parse_top_decl(&mut self, doc: Option<String>) -> Result<TopDecl, ()> {
+        let mut is_private = false;
+        if let TokenKind::Ident(ref s) = self.current().kind {
+            if s == "私有" {
+                is_private = true;
+                self.advance();
+            } else if s == "公开" {
+                self.advance();
+            }
+        }
         match self.current().kind {
             TokenKind::KwImport => Ok(TopDecl::Import(self.parse_import_decl()?)),
             TokenKind::KwModel => Ok(TopDecl::Model(self.parse_model_decl()?)),
             TokenKind::KwPolicy => Ok(TopDecl::Policy(self.parse_policy_decl()?)),
-            TokenKind::KwStruct => Ok(TopDecl::Struct(self.parse_struct_decl(doc)?)),
-            TokenKind::KwType => Ok(TopDecl::TypeAlias(self.parse_type_alias_decl(doc)?)),
-            TokenKind::KwConst => Ok(TopDecl::Const(self.parse_const_decl()?)),
-            TokenKind::KwTool => Ok(TopDecl::Tool(self.parse_tool_decl(doc)?)),
-            TokenKind::KwTask => Ok(TopDecl::Task(self.parse_task_decl(doc)?)),
-            TokenKind::KwFlow => Ok(TopDecl::Flow(self.parse_flow_decl(doc)?)),
+            TokenKind::KwStruct => {
+                let mut s = self.parse_struct_decl(doc)?;
+                s.is_private = is_private;
+                Ok(TopDecl::Struct(s))
+            }
+            TokenKind::KwType => {
+                let mut t = self.parse_type_alias_decl(doc)?;
+                t.is_private = is_private;
+                Ok(TopDecl::TypeAlias(t))
+            }
+            TokenKind::KwConst => {
+                let mut c = self.parse_const_decl()?;
+                c.is_private = is_private;
+                Ok(TopDecl::Const(c))
+            }
+            TokenKind::KwTool => {
+                let mut t = self.parse_tool_decl(doc)?;
+                t.is_private = is_private;
+                Ok(TopDecl::Tool(t))
+            }
+            TokenKind::KwTask => {
+                let mut t = self.parse_task_decl(doc)?;
+                t.is_private = is_private;
+                Ok(TopDecl::Task(t))
+            }
+            TokenKind::KwFlow => {
+                let mut f = self.parse_flow_decl(doc)?;
+                f.is_private = is_private;
+                Ok(TopDecl::Flow(f))
+            }
             TokenKind::KwTest => Ok(TopDecl::Test(self.parse_test_decl()?)),
+            TokenKind::Ident(ref s) if s == "接口" => {
+                let mut tr = self.parse_trait_decl(doc)?;
+                tr.is_private = is_private;
+                Ok(TopDecl::Trait(tr))
+            }
             TokenKind::Ident(ref s) if s == "实现" => Ok(TopDecl::Impl(self.parse_impl_decl()?)),
             _ => {
                 let tok = self.current().clone();
@@ -768,7 +841,7 @@ impl Parser {
                         format!("顶层不支持以 {:?} 开头", tok.kind),
                         tok.span,
                     )
-                    .with_hint("顶层声明必须以 引入 / 模型 / 策略 / 结构 / 类型 / 常量 / 工具 / 任务 / 流程 / 函数 / 实现 / 测试 开头"),
+                    .with_hint("顶层声明必须以 引入 / 模型 / 策略 / 结构 / 类型 / 常量 / 工具 / 任务 / 流程 / 函数 / 接口 / 实现 / 测试 开头"),
                 );
                 self.advance();
                 Err(())
@@ -794,20 +867,90 @@ impl Parser {
         })
     }
 
-    fn parse_opt_type_params(&mut self) -> Result<Vec<String>, ()> {
+    fn parse_opt_type_params_with_bounds(&mut self) -> Result<(Vec<String>, Vec<(String, String)>), ()> {
         if !self.eat(&TokenKind::Lt) {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), Vec::new()));
         }
         let mut params = Vec::new();
+        let mut bounds = Vec::new();
         while !self.check(&TokenKind::Gt) && !self.check(&TokenKind::Eof) {
             let (tp, _) = self.expect_ident("泛型类型参数名")?;
+            if self.eat(&TokenKind::Colon) {
+                loop {
+                    let (mut bname, _) = self.expect_ident("泛型约束接口名")?;
+                    if self.eat(&TokenKind::Dot) {
+                        let (member, _) = self.expect_ident("模块内接口名")?;
+                        bname = format!("{}.{}", bname, member);
+                    }
+                    bounds.push((tp.clone(), bname));
+                    if !self.eat(&TokenKind::Plus) {
+                        break;
+                    }
+                }
+            }
             params.push(tp);
             if !self.eat(&TokenKind::Comma) {
                 break;
             }
         }
         self.expect(&TokenKind::Gt, "'》'")?;
-        Ok(params)
+        Ok((params, bounds))
+    }
+
+    fn parse_opt_type_params(&mut self) -> Result<Vec<String>, ()> {
+        Ok(self.parse_opt_type_params_with_bounds()?.0)
+    }
+
+    fn parse_trait_decl(&mut self, doc: Option<String>) -> Result<TraitDecl, ()> {
+        let start = self.advance().span; // 消耗 `接口`
+        let (name, _) = self.expect_ident("接口名称")?;
+        let type_params = self.parse_opt_type_params()?;
+        self.expect(&TokenKind::LBrace, "'｛'")?;
+        let mut methods = Vec::new();
+        while !self.check(&TokenKind::RBrace) && !self.check(&TokenKind::Eof) {
+            self.eat(&TokenKind::Semi);
+            if self.check(&TokenKind::RBrace) {
+                break;
+            }
+            let mdoc = self.collect_doc_comments();
+            if self.check(&TokenKind::RBrace) {
+                break;
+            }
+            let mstart = self.expect(&TokenKind::KwFlow, "'函数'")?.span;
+            let (mname, _) = self.expect_ident("接口方法名")?;
+            let _ = self.parse_opt_type_params()?;
+            let params = self.parse_param_list_with_self(Some(&name))?;
+            let (ret_ty, mut mend) = if self.eat(&TokenKind::Arrow) {
+                self.parse_type_expr()?
+            } else {
+                (TypeExpr::Void, self.tokens[self.pos.saturating_sub(1)].span)
+            };
+            let default_body = if self.check(&TokenKind::LBrace) {
+                let (body, bend) = self.parse_stmt_block()?;
+                mend = bend;
+                Some(body)
+            } else {
+                None
+            };
+            methods.push(TraitMethodDecl {
+                name: mname,
+                doc: mdoc,
+                params,
+                ret_ty,
+                default_body,
+                span: mstart.merge(mend),
+            });
+            self.eat(&TokenKind::Semi);
+        }
+        let end = self.expect(&TokenKind::RBrace, "'｝'")?.span;
+        Ok(TraitDecl {
+            name,
+            type_params,
+            is_private: false,
+            doc,
+            methods,
+            span: start.merge(end),
+        })
     }
 
     fn is_adt_enum_rhs(&self) -> bool {
@@ -857,7 +1000,7 @@ impl Parser {
     fn parse_type_alias_decl(&mut self, doc: Option<String>) -> Result<TypeAliasDecl, ()> {
         let start = self.expect(&TokenKind::KwType, "'类型'")?.span;
         let (name, _) = self.expect_ident("类型别名名称")?;
-        let type_params = self.parse_opt_type_params()?;
+        let (type_params, type_bounds) = self.parse_opt_type_params_with_bounds()?;
         self.expect(&TokenKind::Eq, "'='")?;
         if self.is_adt_enum_rhs() {
             let mut variants = Vec::new();
@@ -887,6 +1030,8 @@ impl Parser {
             Ok(TypeAliasDecl {
                 name,
                 type_params,
+                type_bounds,
+                is_private: false,
                 doc,
                 ty: TypeExpr::EnumVariants(variants),
                 span: start.merge(end),
@@ -896,6 +1041,8 @@ impl Parser {
             Ok(TypeAliasDecl {
                 name,
                 type_params,
+                type_bounds,
+                is_private: false,
                 doc,
                 ty,
                 span: start.merge(end),
@@ -905,12 +1052,31 @@ impl Parser {
 
     fn parse_impl_decl(&mut self) -> Result<ImplDecl, ()> {
         let start = self.advance().span;
-        let (mut target, _) = self.expect_ident("实现目标结构/类型名")?;
+        let (mut first_name, _) = self.expect_ident("实现目标结构/接口名")?;
         if self.eat(&TokenKind::Dot) {
-            let (member, _) = self.expect_ident("模块内结构名")?;
-            target = format!("{}.{}", target, member);
+            let (member, _) = self.expect_ident("模块内结构/接口名")?;
+            first_name = format!("{}.{}", first_name, member);
         }
-        let type_params = self.parse_opt_type_params()?;
+        let (mut type_params, mut type_bounds) = self.parse_opt_type_params_with_bounds()?;
+        let (trait_name, target) = if matches!(&self.current().kind, TokenKind::Ident(s) if s == "为")
+        {
+            self.advance();
+            let (mut tgt, _) = self.expect_ident("接口实现目标类型名")?;
+            if self.eat(&TokenKind::Dot) {
+                let (member, _) = self.expect_ident("模块内类型名")?;
+                tgt = format!("{}.{}", tgt, member);
+            }
+            let (tp2, tb2) = self.parse_opt_type_params_with_bounds()?;
+            for tp in tp2 {
+                if !type_params.contains(&tp) {
+                    type_params.push(tp);
+                }
+            }
+            type_bounds.extend(tb2);
+            (Some(first_name), tgt)
+        } else {
+            (None, first_name)
+        };
         self.expect(&TokenKind::LBrace, "'{'")?;
         let mut methods = Vec::new();
         while !self.check(&TokenKind::RBrace) && !self.check(&TokenKind::Eof) {
@@ -928,13 +1094,20 @@ impl Parser {
                     m.type_params.push(tp.clone());
                 }
             }
+            for tb in &type_bounds {
+                if !m.type_bounds.contains(tb) {
+                    m.type_bounds.push(tb.clone());
+                }
+            }
             methods.push(m);
             self.eat(&TokenKind::Semi);
         }
         let end = self.expect(&TokenKind::RBrace, "'}'")?.span;
         Ok(ImplDecl {
+            trait_name,
             target,
             type_params,
+            type_bounds,
             methods,
             span: start.merge(end),
         })
@@ -943,7 +1116,7 @@ impl Parser {
     fn parse_method_decl(&mut self, doc: Option<String>, target_type: &str) -> Result<FlowDecl, ()> {
         let start = self.expect(&TokenKind::KwFlow, "'函数'")?.span;
         let (name, _) = self.expect_ident("方法名称")?;
-        let type_params = self.parse_opt_type_params()?;
+        let (type_params, type_bounds) = self.parse_opt_type_params_with_bounds()?;
         let params = self.parse_param_list_with_self(Some(target_type))?;
         let ret_ty = if self.eat(&TokenKind::Arrow) {
             self.parse_type_expr()?.0
@@ -954,6 +1127,8 @@ impl Parser {
         Ok(FlowDecl {
             name,
             type_params,
+            type_bounds,
+            is_private: false,
             doc,
             params,
             ret_ty,
@@ -975,6 +1150,7 @@ impl Parser {
         let end = value.span;
         Ok(ConstDecl {
             name,
+            is_private: false,
             ty,
             value,
             span: start.merge(end),
@@ -1022,7 +1198,7 @@ impl Parser {
     fn parse_struct_decl(&mut self, doc: Option<String>) -> Result<StructDecl, ()> {
         let start = self.expect(&TokenKind::KwStruct, "'结构'")?.span;
         let (name, _) = self.expect_ident("结构名称")?;
-        let type_params = self.parse_opt_type_params()?;
+        let (type_params, type_bounds) = self.parse_opt_type_params_with_bounds()?;
         self.expect(&TokenKind::LBrace, "'{'")?;
         let mut fields = Vec::new();
         while !self.check(&TokenKind::RBrace) && !self.check(&TokenKind::Eof) {
@@ -1046,6 +1222,8 @@ impl Parser {
         Ok(StructDecl {
             name,
             type_params,
+            type_bounds,
+            is_private: false,
             doc,
             fields,
             span: start.merge(end),
@@ -1065,6 +1243,7 @@ impl Parser {
         let (source, end) = self.expect_string("工具来源路径")?;
         Ok(ToolDecl {
             name,
+            is_private: false,
             doc,
             params,
             ret_ty,
@@ -1082,6 +1261,7 @@ impl Parser {
         let (props, end) = self.parse_kv_block()?;
         Ok(TaskDecl {
             name,
+            is_private: false,
             doc,
             params,
             ret_ty,
@@ -1093,7 +1273,7 @@ impl Parser {
     fn parse_flow_decl(&mut self, doc: Option<String>) -> Result<FlowDecl, ()> {
         let start = self.expect(&TokenKind::KwFlow, "'流程'")?.span;
         let (name, _) = self.expect_ident("流程名称")?;
-        let type_params = self.parse_opt_type_params()?;
+        let (type_params, type_bounds) = self.parse_opt_type_params_with_bounds()?;
         let params = self.parse_param_list()?;
         let ret_ty = if self.eat(&TokenKind::Arrow) {
             self.parse_type_expr()?.0
@@ -1104,6 +1284,8 @@ impl Parser {
         Ok(FlowDecl {
             name,
             type_params,
+            type_bounds,
+            is_private: false,
             doc,
             params,
             ret_ty,
@@ -1278,6 +1460,34 @@ impl Parser {
                     )
                 }
             }
+            TokenKind::KwFlow => {
+                // 一等函数类型：`函数（整数，文本）-》 布尔` 或 `函数（整数）`
+                self.advance();
+                self.expect(&TokenKind::LParen, "'（'")?;
+                let mut params = Vec::new();
+                while !self.check(&TokenKind::RParen) && !self.check(&TokenKind::Eof) {
+                    let (pt, _) = self.parse_type_expr()?;
+                    params.push(pt);
+                    if !self.eat(&TokenKind::Comma) {
+                        break;
+                    }
+                }
+                let mut end = self.expect(&TokenKind::RParen, "'）'")?.span;
+                let ret = if self.eat(&TokenKind::Arrow) {
+                    let (rt, rspan) = self.parse_type_expr()?;
+                    end = rspan;
+                    rt
+                } else {
+                    TypeExpr::Void
+                };
+                (
+                    TypeExpr::Func {
+                        params,
+                        ret: Box::new(ret),
+                    },
+                    tok.span.merge(end),
+                )
+            }
             TokenKind::KwNull => {
                 self.advance();
                 (TypeExpr::Void, tok.span)
@@ -1414,15 +1624,28 @@ impl Parser {
                 let mut arms = Vec::new();
                 while !self.check(&TokenKind::RBrace) && !self.check(&TokenKind::Eof) {
                     let arm_start = self.current().span;
-                    let pattern = if matches!(&self.current().kind, TokenKind::Ident(s) if s == "默认" || s == "_")
-                    {
-                        self.advance();
-                        None
+                    let (pattern, mut or_patterns) =
+                        if matches!(&self.current().kind, TokenKind::Ident(s) if s == "默认" || s == "_")
+                        {
+                            self.advance();
+                            (None, Vec::new())
+                        } else {
+                            let first = self.parse_or()?;
+                            let mut alts = Vec::new();
+                            while self.eat(&TokenKind::Pipe) {
+                                alts.push(self.parse_or()?);
+                            }
+                            (Some(first), alts)
+                        };
+                    let guard = if self.eat(&TokenKind::KwIf) {
+                        Some(self.parse_expr()?)
                     } else {
-                        Some(self.parse_or()?)
+                        None
                     };
                     if !self.eat(&TokenKind::Colon) && !self.eat(&TokenKind::Arrow) {
-                        self.expect(&TokenKind::Colon, "':' 或 '-》'")?;
+                        if !self.check(&TokenKind::LBrace) {
+                            self.expect(&TokenKind::Colon, "':' 或 '-》'")?;
+                        }
                     }
                     let (body, arm_end) = if self.check(&TokenKind::LBrace) {
                         self.parse_stmt_block()?
@@ -1431,8 +1654,13 @@ impl Parser {
                         let sp = stmt_span(&single);
                         (vec![single], sp)
                     };
+                    if pattern.is_none() {
+                        or_patterns.clear();
+                    }
                     arms.push(MatchArm {
                         pattern,
+                        or_patterns,
+                        guard,
                         body,
                         span: arm_start.merge(arm_end),
                     });
@@ -1787,17 +2015,81 @@ impl Parser {
     }
 
     fn parse_range(&mut self) -> Result<Expr, ()> {
-        let left = self.parse_term()?;
+        let left = self.parse_bitor()?;
         if self.eat(&TokenKind::DotDot) {
-            let right = self.parse_term()?;
+            let right = self.parse_bitor()?;
             let span = left.span.merge(right.span);
             return Ok(Expr {
                 kind: ExprKind::Range {
                     start: Box::new(left),
                     end: Box::new(right),
+                    inclusive: false,
                 },
                 span,
             });
+        }
+        if self.eat(&TokenKind::DotDotEq) {
+            let right = self.parse_bitor()?;
+            let span = left.span.merge(right.span);
+            return Ok(Expr {
+                kind: ExprKind::Range {
+                    start: Box::new(left),
+                    end: Box::new(right),
+                    inclusive: true,
+                },
+                span,
+            });
+        }
+        Ok(left)
+    }
+
+    fn parse_bitor(&mut self) -> Result<Expr, ()> {
+        let mut left = self.parse_bitxor()?;
+        while self.eat(&TokenKind::FullPipe) {
+            let right = self.parse_bitxor()?;
+            let span = left.span.merge(right.span);
+            left = Expr {
+                kind: ExprKind::Binary {
+                    op: BinOp::BitOr,
+                    left: Box::new(left),
+                    right: Box::new(right),
+                },
+                span,
+            };
+        }
+        Ok(left)
+    }
+
+    fn parse_bitxor(&mut self) -> Result<Expr, ()> {
+        let mut left = self.parse_bitand()?;
+        while self.eat(&TokenKind::Caret) {
+            let right = self.parse_bitand()?;
+            let span = left.span.merge(right.span);
+            left = Expr {
+                kind: ExprKind::Binary {
+                    op: BinOp::BitXor,
+                    left: Box::new(left),
+                    right: Box::new(right),
+                },
+                span,
+            };
+        }
+        Ok(left)
+    }
+
+    fn parse_bitand(&mut self) -> Result<Expr, ()> {
+        let mut left = self.parse_term()?;
+        while self.eat(&TokenKind::Amp) {
+            let right = self.parse_term()?;
+            let span = left.span.merge(right.span);
+            left = Expr {
+                kind: ExprKind::Binary {
+                    op: BinOp::BitAnd,
+                    left: Box::new(left),
+                    right: Box::new(right),
+                },
+                span,
+            };
         }
         Ok(left)
     }
@@ -1826,7 +2118,7 @@ impl Parser {
     }
 
     fn parse_factor(&mut self) -> Result<Expr, ()> {
-        let mut left = self.parse_unary()?;
+        let mut left = self.parse_power()?;
         loop {
             let op = match self.current().kind {
                 TokenKind::Star => BinOp::Mul,
@@ -1835,7 +2127,7 @@ impl Parser {
                 _ => break,
             };
             self.advance();
-            let right = self.parse_unary()?;
+            let right = self.parse_power()?;
             let span = left.span.merge(right.span);
             left = Expr {
                 kind: ExprKind::Binary {
@@ -1845,6 +2137,23 @@ impl Parser {
                 },
                 span,
             };
+        }
+        Ok(left)
+    }
+
+    fn parse_power(&mut self) -> Result<Expr, ()> {
+        let left = self.parse_unary()?;
+        if self.eat(&TokenKind::StarStar) {
+            let right = self.parse_power()?;
+            let span = left.span.merge(right.span);
+            return Ok(Expr {
+                kind: ExprKind::Binary {
+                    op: BinOp::Pow,
+                    left: Box::new(left),
+                    right: Box::new(right),
+                },
+                span,
+            });
         }
         Ok(left)
     }
@@ -1870,6 +2179,18 @@ impl Parser {
                 Ok(Expr {
                     kind: ExprKind::Unary {
                         op: UnaryOp::Not,
+                        expr: Box::new(expr),
+                    },
+                    span,
+                })
+            }
+            TokenKind::Tilde => {
+                let start = self.advance().span;
+                let expr = self.parse_unary()?;
+                let span = start.merge(expr.span);
+                Ok(Expr {
+                    kind: ExprKind::Unary {
+                        op: UnaryOp::BitNot,
                         expr: Box::new(expr),
                     },
                     span,
@@ -2270,29 +2591,80 @@ impl Parser {
         })
     }
 
+    fn is_typed_lambda_block(&self) -> bool {
+        let mut idx = 0usize;
+        let mut angle_depth = 0usize;
+        let mut paren_depth = 0usize;
+        while idx < 32 {
+            match self.peek(idx).kind {
+                TokenKind::LBrace if angle_depth == 0 && paren_depth == 0 => return idx > 0,
+                TokenKind::Eof | TokenKind::Semi | TokenKind::Comma | TokenKind::RParen
+                    if angle_depth == 0 && paren_depth == 0 =>
+                {
+                    return false;
+                }
+                TokenKind::Lt => angle_depth += 1,
+                TokenKind::Gt => angle_depth = angle_depth.saturating_sub(1),
+                TokenKind::LParen => paren_depth += 1,
+                TokenKind::RParen => paren_depth = paren_depth.saturating_sub(1),
+                TokenKind::Plus
+                | TokenKind::Minus
+                | TokenKind::Star
+                | TokenKind::Slash
+                | TokenKind::Percent
+                | TokenKind::EqEq
+                | TokenKind::BangEq
+                | TokenKind::AndAnd
+                | TokenKind::OrOr => return false,
+                _ => {}
+            }
+            idx += 1;
+        }
+        false
+    }
+
     fn parse_lambda_expr(&mut self) -> Result<Expr, ()> {
         let start = self.advance().span; // 消耗 `函数` / `流程`
         self.expect(&TokenKind::LParen, "'（'")?;
         let mut params = Vec::new();
+        let mut param_types = Vec::new();
         while !self.check(&TokenKind::RParen) && !self.check(&TokenKind::Eof) {
             let (pname, _) = self.expect_ident("闭包参数名")?;
-            // 允许可选类型注解：函数（项：整数）-》 ...
-            if self.eat(&TokenKind::Colon) {
-                let _ = self.parse_type_expr()?;
-            }
+            let pty = if self.eat(&TokenKind::Colon) {
+                Some(self.parse_type_expr()?.0)
+            } else {
+                None
+            };
             params.push(pname);
+            param_types.push(pty);
             if !self.eat(&TokenKind::Comma) {
                 break;
             }
         }
         self.expect(&TokenKind::RParen, "'）'")?;
-        // 写法 1：单表达式简写 `函数（项）-》 表达式`
+        // 写法 1：带显式返回类型的代码块闭包 `函数（项：整数）-》 整数 ｛ ... ｝`
+        // 或单表达式简写 `函数（项）-》 表达式`
         if self.eat(&TokenKind::Arrow) {
+            if self.is_typed_lambda_block() {
+                let (ret_ty, _) = self.parse_type_expr()?;
+                let (body, end) = self.parse_stmt_block()?;
+                return Ok(Expr {
+                    kind: ExprKind::Lambda {
+                        params,
+                        param_types,
+                        ret_ty: Some(ret_ty),
+                        body,
+                    },
+                    span: start.merge(end),
+                });
+            }
             let body_expr = self.parse_expr()?;
             let end = body_expr.span;
             return Ok(Expr {
                 kind: ExprKind::Lambda {
                     params,
+                    param_types,
+                    ret_ty: None,
                     body: vec![Stmt::Return {
                         value: Some(body_expr),
                         span: end,
@@ -2304,7 +2676,12 @@ impl Parser {
         // 写法 2：代码块闭包 `函数（项）｛ ... ｝`
         let (body, end) = self.parse_stmt_block()?;
         Ok(Expr {
-            kind: ExprKind::Lambda { params, body },
+            kind: ExprKind::Lambda {
+                params,
+                param_types,
+                ret_ty: None,
+                body,
+            },
             span: start.merge(end),
         })
     }
