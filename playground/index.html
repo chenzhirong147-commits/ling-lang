@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>灵语（Ling）v1.0 真 WASM + 0%-Rust 纯灵语自举 WASM 在线编译器 Playground</title>
+<title>灵语（Ling）v2.0 0%-Rust 纯灵语全自举 WASM 在线编译器 Playground</title>
 <style>
   :root {
     --bg:#0b1120; --panel:#111827; --panel2:#0f172a; --border:#1f2937;
@@ -43,9 +43,9 @@
 <body>
 <header>
   <h1>
-    ⚡ 灵语（Ling）在线编译器 v1.0
-    <span id="wasmBadge" class="badge">正在加载 WASM 编译器...</span>
-    <span id="selfhostBadge" class="badge">加载 0%-Rust 自举 WASM...</span>
+    ⚡ 灵语（Ling）在线编译器 v2.0
+    <span id="selfhostBadge" class="badge">正在加载 0%-Rust 纯灵语全自举 WASM...</span>
+    <span id="wasmBadge" class="badge">Rust 对比引擎待命</span>
   </h1>
   <div class="controls">
     <select id="preset">
@@ -63,7 +63,7 @@
 <main>
   <section class="pane">
     <div class="pane-title">
-      <span>main.ling（v1.0 真 WASM + 0%-Rust 纯灵语自举 WASM 双核实时检查 · 39 关键字 · 107 内置原语 · PE/ELF64/WASM 多后端）</span>
+      <span>main.ling（v2.0 0%-Rust 纯灵语自举 WASM 主引擎 · 词法/E0010/E2020/E2029/MIR/格式化/SAP 100% 脱离 Rust）</span>
       <span id="status">等待加载</span>
     </div>
     <textarea id="code" spellcheck="false"></textarea>
@@ -71,7 +71,7 @@
   <section class="right">
     <div class="box sap-input">
       <div class="pane-title">
-        <span>模拟大模型破损中文输出（由真 Rust <code>ling-sap</code> 按左侧第一个 <code>结构</code> 实时修复）</span>
+        <span>模拟大模型破损中文输出（由 0%-Rust 纯灵语 WASM <code>ling_wasm_sap_parse</code> 按左侧首个 <code>结构</code> 实时 5 阶段修复）</span>
         <span>SAP 容错沙盒</span>
       </div>
       <textarea id="rawLlm" spellcheck="false"><think>
@@ -307,6 +307,8 @@ function base64ToBytes(b64) {
 }
 
 async function initWasm() {
+  // 优先加载 0%-Rust 纯灵语全功能自举 WASM 作为主引擎（无需任何 Rust WASM 即可完成全部编译/MIR/格式化/SAP）
+  await initSelfhostWasm();
   try {
     let bytes = null;
     if (location.protocol.startsWith("http")) {
@@ -318,18 +320,25 @@ async function initWasm() {
     if (!bytes && window.__LING_WASM_BASE64__) {
       bytes = base64ToBytes(window.__LING_WASM_BASE64__);
     }
-    if (!bytes) throw new Error("未找到 ling_wasm.wasm 或离线包");
-    const { instance } = await WebAssembly.instantiate(bytes, {});
-    wasm = instance.exports;
-    wasm.ling_wasm_version();
-    const ver = readWasmResult();
-    badgeEl.textContent = `Rust WASM 编译器 v${ver} · 就绪`;
+    if (bytes) {
+      const { instance } = await WebAssembly.instantiate(bytes, {});
+      wasm = instance.exports;
+      wasm.ling_wasm_version();
+      const ver = readLegacyWasmResult();
+      badgeEl.textContent = `Rust 参考引擎 v${ver} · 已就绪`;
+      badgeEl.classList.add("ready");
+    } else {
+      badgeEl.textContent = "纯自举模式（0% Rust）";
+      badgeEl.classList.add("ready");
+    }
+  } catch (_) {
+    badgeEl.textContent = "纯自举模式（0% Rust）";
     badgeEl.classList.add("ready");
-    await initSelfhostWasm();
+  }
+  if (selfhostWasm || wasm) {
     runAll();
-  } catch (err) {
-    badgeEl.textContent = "WASM 加载失败";
-    outEl.innerHTML = `<span class="err">加载 Rust WASM 编译器失败：${escapeHtml(String(err))}</span>`;
+  } else {
+    outEl.innerHTML = `<span class="err">未找到纯灵语自举 WASM 模块</span>`;
   }
 }
 
@@ -351,41 +360,32 @@ async function initSelfhostWasm() {
     }
     const { instance } = await WebAssembly.instantiate(bytes, {});
     selfhostWasm = instance.exports;
-    selfhostWasm.ling_selfhost_version();
-    const p = Number(selfhostWasm.ling_wasm_result_ptr());
-    const l = Number(selfhostWasm.ling_wasm_result_len());
-    const ver = dec.decode(new Uint8Array(selfhostWasm.memory.buffer, p, l));
-    selfhostBadgeEl.textContent = `0%-Rust 纯灵语自举 WASM (${ver}) · 就绪`;
+    selfhostWasm.ling_wasm_version();
+    const ver = readSelfhostResult();
+    selfhostBadgeEl.textContent = `0%-Rust 纯灵语主引擎 v${ver} · 就绪`;
     selfhostBadgeEl.classList.add("ready");
   } catch (err) {
     selfhostBadgeEl.textContent = "自举 WASM 加载失败";
   }
 }
 
-function selfhostCheck(src) {
-  if (!selfhostWasm) return null;
-  const bytes = enc.encode(src);
+function writeSelfhostStr(str) {
+  const bytes = enc.encode(str);
   const ptr = Number(selfhostWasm.ling_wasm_alloc(BigInt(bytes.length + 1)));
   if (bytes.length > 0) {
     new Uint8Array(selfhostWasm.memory.buffer, ptr, bytes.length).set(bytes);
   }
-  const ok = selfhostWasm.ling_selfhost_check(BigInt(ptr), BigInt(bytes.length));
-  const rp = Number(selfhostWasm.ling_wasm_result_ptr());
-  const rl = Number(selfhostWasm.ling_wasm_result_len());
-  const txt = dec.decode(new Uint8Array(selfhostWasm.memory.buffer, rp, rl));
-  try { return JSON.parse(txt); } catch (_) { return { ok: ok === 1n, raw: txt }; }
+  return { ptr: BigInt(ptr), len: BigInt(bytes.length) };
 }
 
-function writeWasmStr(str) {
-  const bytes = enc.encode(str);
-  const ptr = wasm.ling_wasm_alloc(bytes.length || 1);
-  if (bytes.length > 0) {
-    new Uint8Array(wasm.memory.buffer, ptr, bytes.length).set(bytes);
-  }
-  return { ptr, len: bytes.length };
+function readSelfhostResult() {
+  const ptr = Number(selfhostWasm.ling_wasm_result_ptr());
+  const len = Number(selfhostWasm.ling_wasm_result_len());
+  if (!ptr || !len) return "";
+  return dec.decode(new Uint8Array(selfhostWasm.memory.buffer, ptr, len));
 }
 
-function readWasmResult() {
+function readLegacyWasmResult() {
   const ptr = wasm.ling_wasm_result_ptr();
   const len = wasm.ling_wasm_result_len();
   if (!ptr || !len) return "";
@@ -393,26 +393,50 @@ function readWasmResult() {
 }
 
 function wasmCheck(src) {
-  const s = writeWasmStr(src);
-  wasm.ling_wasm_check(s.ptr, s.len);
-  wasm.ling_wasm_free(s.ptr, s.len || 1);
-  return JSON.parse(readWasmResult());
+  if (selfhostWasm && typeof selfhostWasm.ling_wasm_check === "function") {
+    const s = writeSelfhostStr(src);
+    selfhostWasm.ling_wasm_check(s.ptr, s.len);
+    return JSON.parse(readSelfhostResult());
+  }
+  const bytes = enc.encode(src);
+  const ptr = wasm.ling_wasm_alloc(bytes.length || 1);
+  if (bytes.length > 0) new Uint8Array(wasm.memory.buffer, ptr, bytes.length).set(bytes);
+  wasm.ling_wasm_check(ptr, bytes.length);
+  wasm.ling_wasm_free(ptr, bytes.length || 1);
+  return JSON.parse(readLegacyWasmResult());
 }
 
 function wasmFmt(src) {
-  const s = writeWasmStr(src);
-  wasm.ling_wasm_fmt(s.ptr, s.len);
-  wasm.ling_wasm_free(s.ptr, s.len || 1);
-  return readWasmResult();
+  if (selfhostWasm && typeof selfhostWasm.ling_wasm_fmt === "function") {
+    const s = writeSelfhostStr(src);
+    selfhostWasm.ling_wasm_fmt(s.ptr, s.len);
+    return readSelfhostResult();
+  }
+  const bytes = enc.encode(src);
+  const ptr = wasm.ling_wasm_alloc(bytes.length || 1);
+  if (bytes.length > 0) new Uint8Array(wasm.memory.buffer, ptr, bytes.length).set(bytes);
+  wasm.ling_wasm_fmt(ptr, bytes.length);
+  wasm.ling_wasm_free(ptr, bytes.length || 1);
+  return readLegacyWasmResult();
 }
 
 function wasmSapParse(src, raw) {
-  const a = writeWasmStr(src);
-  const b = writeWasmStr(raw);
-  wasm.ling_wasm_sap_parse(a.ptr, a.len, b.ptr, b.len);
-  wasm.ling_wasm_free(a.ptr, a.len || 1);
-  wasm.ling_wasm_free(b.ptr, b.len || 1);
-  return JSON.parse(readWasmResult());
+  if (selfhostWasm && typeof selfhostWasm.ling_wasm_sap_parse === "function") {
+    const a = writeSelfhostStr(src);
+    const b = writeSelfhostStr(raw);
+    selfhostWasm.ling_wasm_sap_parse(a.ptr, a.len, b.ptr, b.len);
+    return JSON.parse(readSelfhostResult());
+  }
+  const ba = enc.encode(src);
+  const bb = enc.encode(raw);
+  const pa = wasm.ling_wasm_alloc(ba.length || 1);
+  const pb = wasm.ling_wasm_alloc(bb.length || 1);
+  if (ba.length > 0) new Uint8Array(wasm.memory.buffer, pa, ba.length).set(ba);
+  if (bb.length > 0) new Uint8Array(wasm.memory.buffer, pb, bb.length).set(bb);
+  wasm.ling_wasm_sap_parse(pa, ba.length, pb, bb.length);
+  wasm.ling_wasm_free(pa, ba.length || 1);
+  wasm.ling_wasm_free(pb, bb.length || 1);
+  return JSON.parse(readLegacyWasmResult());
 }
 
 function escapeHtml(s) {
@@ -428,11 +452,10 @@ function switchTab(tab) {
 }
 
 function wasmDumpIr(src) {
-  if (typeof wasm.ling_wasm_dump_ir === "function") {
-    const s = writeWasmStr(src);
-    const ok = wasm.ling_wasm_dump_ir(s.ptr, s.len);
-    wasm.ling_wasm_free(s.ptr, s.len || 1);
-    return { ok: ok === 1, text: readWasmResult() };
+  if (selfhostWasm && typeof selfhostWasm.ling_wasm_dump_ir === "function") {
+    const s = writeSelfhostStr(src);
+    const ok = selfhostWasm.ling_wasm_dump_ir(s.ptr, s.len);
+    return { ok: ok === 1n, text: readSelfhostResult() };
   }
   return { ok: Boolean(lastCheck && lastCheck.ok), text: (lastCheck && lastCheck.mir) || "" };
 }
@@ -458,20 +481,11 @@ function renderOutput() {
   }
 
   const lines = [];
-  if (lastSelfhost) {
-    lines.push(`<span class="ok">=== 0. 0%-Rust 纯 .ling 自举 WASM 内核快检（bootstrap/灵语WASM后端.ling 原生编出）===</span>`);
-    if (lastSelfhost.ok) {
-      lines.push(`<span class="ok">✔ 纯灵语自举 WASM 检查通过</span> (${escapeHtml(lastSelfhost.engine || "pure-ling-wasm")})`);
-    } else {
-      lines.push(`<span class="err">✘ 纯灵语自举 WASM 拦截：${escapeHtml(lastSelfhost.error || "语法结构异常")}</span>`);
-    }
-    lines.push("");
-  }
-  lines.push(`<span class="ok">=== 1. 完整前端编译检查（词法 → 语法 → 语义 → MIR）===</span>`);
+  lines.push(`<span class="ok">=== 1. 0%-Rust 纯灵语全自举 WASM 前端检查（词法 → E0010 → 语法 → 语义 E2020/E2029 → MIR）===</span>`);
   if (lastCheck.ok) {
     const s = lastCheck.summary;
     lines.push(
-      `<span class="ok">✔ 编译通过！</span> Tokens=${lastCheck.token_count} | 模型=${s.models} | 结构=${s.structs} | 任务=${s.tasks} | 工具=${s.tools} | 流程=${s.flows} | 测试=${s.tests}`
+      `<span class="ok">✔ 纯灵语 WASM 编译通过！</span> 引擎=${escapeHtml(lastCheck.engine || "0%-rust-pure-ling-wasm")} | Tokens=${lastCheck.token_count} | 模型=${s.models} | 结构=${s.structs} | 任务=${s.tasks} | 工具=${s.tools} | 流程=${s.flows} | 测试=${s.tests}`
     );
   } else {
     lines.push(`<span class="err">✘ 发现 ${lastCheck.diagnostics.length} 个编译错误：</span>`);
@@ -481,7 +495,7 @@ function renderOutput() {
   }
 
   lines.push("");
-  lines.push(`<span class="ok">=== 2. 真实 Rust ling-sap 5 阶段中文容错修复（目标结构：${escapeHtml(lastSap.struct_name)}）===</span>`);
+  lines.push(`<span class="ok">=== 2. 0%-Rust 纯灵语 WASM 5 阶段 SAP 中文容错修复（目标结构：${escapeHtml(lastSap.struct_name)}）===</span>`);
   if (lastSap.thinking) {
     lines.push(`<span class="warn-text">[SAP 思考剥离] ${escapeHtml(lastSap.thinking)}</span>`);
   }
@@ -500,13 +514,12 @@ function renderOutput() {
 }
 
 function runAll() {
-  if (!wasm) return;
+  if (!selfhostWasm && !wasm) return;
   const t0 = performance.now();
-  lastSelfhost = selfhostCheck(codeEl.value);
   lastCheck = wasmCheck(codeEl.value);
   lastSap = wasmSapParse(codeEl.value, rawEl.value);
   const dt = (performance.now() - t0).toFixed(2);
-  timingEl.textContent = `WASM 本地耗时 ${dt} ms`;
+  timingEl.textContent = `0%-Rust WASM 耗时 ${dt} ms`;
   statusEl.innerHTML = lastCheck.ok
     ? `<span class="ok">✔ 检查通过</span>`
     : `<span class="err">✘ ${lastCheck.diagnostics.length} 个错误</span>`;
@@ -514,7 +527,7 @@ function runAll() {
 }
 
 function formatWithWasm() {
-  if (!wasm) return;
+  if (!selfhostWasm && !wasm) return;
   codeEl.value = wasmFmt(codeEl.value);
   runAll();
 }

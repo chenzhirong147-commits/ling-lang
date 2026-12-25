@@ -26,8 +26,14 @@ use std::time::Instant;
 
 fn main() {
     let raw_args: Vec<String> = env::args().collect();
-    let mut selfhost = env::var("LING_SELFHOST")
+    let env_selfhost = env::var("LING_SELFHOST").ok();
+    let mut explicit_selfhost = env_selfhost
+        .as_deref()
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    let mut force_rust = env_selfhost
+        .as_deref()
+        .map(|v| v == "0" || v.eq_ignore_ascii_case("false"))
         .unwrap_or(false);
     let mut args: Vec<String> = Vec::with_capacity(raw_args.len());
     if !raw_args.is_empty() {
@@ -35,11 +41,18 @@ fn main() {
     }
     for a in raw_args.iter().skip(1) {
         if a == "--selfhost" {
-            selfhost = true;
+            explicit_selfhost = true;
+            force_rust = false;
+        } else if a == "--rust" || a == "--legacy-rust" {
+            force_rust = true;
+            explicit_selfhost = false;
         } else {
             args.push(a.clone());
         }
     }
+    // v2.0 默认自举优先：当工作区/安装目录存在 bootstrap/ 纯灵语模块且未指定 --rust / LING_SELFHOST=0 时，默认走纯 .ling 自举工具链
+    let selfhost = !force_rust
+        && (explicit_selfhost || resolve_bootstrap_script("bootstrap/灵语类型检查器.ling").is_ok());
     if args.len() < 2 {
         print_usage();
         process::exit(1);
@@ -52,7 +65,7 @@ fn main() {
             return;
         }
         "-V" | "--version" | "version" => {
-            println!("ling 1.0.0 (灵语纯中文原生 AI 与通用编程语言 / 100% --selfhost 全栈自举 + 0%-Rust 不动点驱动 + Stage-7/ELF64/WASM + 正则/GUI/网络/AI自进化)");
+            println!("ling 2.0.0 (灵语纯中文原生 AI 与通用编程语言 / 默认全栈自举优先 + 0%-Rust 不动点驱动 + Stage-7 v5/ELF64/ARM64/WASM + 0%-Rust WASM游乐场 + 跨平台FFI标准库)");
             return;
         }
         "lsp" => {
@@ -804,7 +817,7 @@ fn main() {
         }
         "run" => {
             let opts = parse_run_opts(rest);
-            if selfhost {
+            if explicit_selfhost {
                 let args_json = serde_json::to_string(&opts.args).unwrap_or_else(|_| "[]".to_string());
                 match run_selfhost_ling_fn(
                     "bootstrap/灵语服务与CLI.ling",
@@ -881,7 +894,10 @@ fn main() {
             let opts = parse_build_opts(file_path, rest);
             let is_wasm = opts.backend.eq_ignore_ascii_case("wasm");
             let is_elf = opts.backend.eq_ignore_ascii_case("elf") || opts.backend.eq_ignore_ascii_case("elf64");
-            if is_wasm || is_elf {
+            let is_arm64 = opts.backend.eq_ignore_ascii_case("arm64")
+                || opts.backend.eq_ignore_ascii_case("macho-arm64")
+                || opts.backend.eq_ignore_ascii_case("elf-arm64");
+            if is_wasm || is_elf || is_arm64 {
                 if let Some(parent) = opts.output.parent() {
                     if !parent.as_os_str().is_empty() {
                         let _ = fs::create_dir_all(parent);
@@ -894,8 +910,15 @@ fn main() {
                 let out_str = opts.output.to_string_lossy().to_string();
                 let (script, fn_name, call_args) = if is_wasm {
                     ("bootstrap/灵语WASM后端.ling", "写出WASM文件CLI", vec![src, out_str])
-                } else {
+                } else if is_elf {
                     ("bootstrap/灵语ELF后端.ling", "写出ELF64文件CLI", vec![src, out_str, opts.entry.clone().unwrap_or_default()])
+                } else {
+                    let fmt = if opts.backend.eq_ignore_ascii_case("elf-arm64") {
+                        "elf-arm64".to_string()
+                    } else {
+                        "macho-arm64".to_string()
+                    };
+                    ("bootstrap/灵语ARM64后端.ling", "写出ARM64文件CLI", vec![src, out_str, fmt])
                 };
                 let res = run_selfhost_ling_fn(script, fn_name, &call_args).unwrap_or_else(|e| {
                     eprintln!("{} 纯 .ling 后端编译失败: {}", opts.backend, e);
@@ -907,7 +930,8 @@ fn main() {
                 }
                 return;
             }
-            let use_stage7 = selfhost
+            let explicit_cranelift = opts.backend.eq_ignore_ascii_case("cranelift");
+            let use_stage7 = (!explicit_cranelift && selfhost)
                 || opts.backend.eq_ignore_ascii_case("stage7")
                 || opts.backend.eq_ignore_ascii_case("stage7-mir")
                 || opts.backend.eq_ignore_ascii_case("stage7-ast");
@@ -1026,7 +1050,7 @@ fn main() {
         }
         "test" => {
             let opts = parse_run_opts(rest);
-            if selfhost {
+            if explicit_selfhost {
                 match run_selfhost_ling_fn("bootstrap/灵语服务与CLI.ling", "测试文件CLI", &[file_path.to_string()]) {
                     Ok(out) => {
                         println!("{}", out);
@@ -1201,7 +1225,7 @@ fn parse_build_opts(file_path: &str, rest: &[String]) -> BuildOpts {
         emit_obj_only: false,
         keep_obj: false,
         gui: None,
-        backend: "cranelift".to_string(),
+        backend: String::new(),
     };
     let mut i = 0;
     while i < rest.len() {
@@ -1555,9 +1579,11 @@ fn detect_rust_sysroot() -> Result<PathBuf, String> {
 
 fn print_usage() {
     eprintln!(
-        "灵语（Ling）v1.0 原生 AI 与通用编程语言编译器 (100% --selfhost 全栈自举 + 0%-Rust 不动点驱动 + Stage-7/ELF64/WASM + 正则/GUI/网络/AI自进化)\n\n\
+        "灵语（Ling）v2.0 原生 AI 与通用编程语言编译器 (默认自举优先 + 0%-Rust 不动点驱动 + Stage-7 v5/ELF64/ARM64/WASM + 0%-Rust WASM游乐场)\n\n\
          全局开关:\n\
-           --selfhost / LING_SELFHOST=1                  将全部 CLI 子命令（init/add/install/remove/pkg/repl/check/fmt/doc/gen/dump-ast/dump-ir/run/test/bench/eval/build/lsp/dap/serve）切换至纯 .ling 自举引擎\n\n\
+           默认模式                                      工具链命令（init/add/install/remove/pkg/repl/check/fmt/doc/gen/dump-ast/dump-ir/bench/eval/build/lsp/dap/serve）默认直连纯 .ling 自举引擎\n\
+           --selfhost / LING_SELFHOST=1                  连同 run/test 也切换至纯 .ling 解释器引擎\n\
+           --rust / LING_SELFHOST=0                      显式回退至传统 Rust 编译工具链\n\n\
          用法:\n\
            ling init [项目目录]                          创建灵语起步项目模板（含 ling.toml）\n\
            ling add <包名> <路径|Git|URL> [--rev 分支]   添加纯 .ling 依赖并写入 ling.toml / ling.lock\n\
@@ -1566,13 +1592,13 @@ fn print_usage() {
            ling check [文件.ling]                        词法/语法/深度静态类型检查\n\
            ling fmt <文件.ling> [-w]                     统一缩进并自动转换为纯中文符号\n\
            ling doc <文件或目录> [-o 文档.md|--html]     自动提取 ### 注释生成中文 API 文档\n\
-           ling bench <文件.ling> [-n 500] [--entry 名]  原生 JIT / 纯 .ling 微基准性能测试（含 P95/P99）\n\
+           ling bench <文件.ling> [-n 500] [--entry 名]  微基准性能测试（含 P95/P99）\n\
            ling eval <文件.ling> --dataset <数据.jsonl>  批量数据集评测（通过率/延迟/Token）\n\
-           ling lsp / ling debug                         启动标准 LSP 语言服务器 / DAP 交互式调试器 (stdio)\n\
+           ling lsp / ling debug                         启动纯 .ling LSP 语言服务器 / DAP 交互式调试器 (stdio)\n\
            ling gen <文件.ling> --target python|ts [-o]  生成强类型 Python / TS SDK\n\
-           ling run [文件.ling] [选项]                   编译为原生机器码或纯 .ling 解释运行\n\
+           ling run [文件.ling] [选项]                   运行灵语程序\n\
            ling serve [文件.ling] [-p 8080] [--watch] [--sessions-dir 目录]  启动 REST/OpenAI/SSE API 服务\n\
-           ling build [文件.ling] [--backend cranelift|stage7|wasm|elf] [-o 产物]  编译为独立原生 PE/ELF64/WASM 产物\n\
+           ling build [文件.ling] [--backend stage7|wasm|elf|arm64|macho-arm64|elf-arm64|cranelift] [-o 产物]\n\
            ling test [文件.ling] [--mock] [--cache]      运行内置测试块\n\
            ling dump-ast / dump-ir / dump-clif <文件>    查看 AST / MIR / Cranelift IR\n\
            ling --version                                查看版本号"

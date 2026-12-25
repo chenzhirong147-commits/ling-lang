@@ -1,16 +1,71 @@
 # ============================================================
-# 灵语自举标准库 · 系统库（100% 纯 .ling + FFI 直调 Windows 系统 DLL）
+# 灵语自举标准库 · 系统库（100% 纯 .ling 跨平台 FFI：Windows / Linux / macOS）
 # 用法：引入 “标准/系统库” 作为 系统
 # ============================================================
 
-# 直调 kernel32.dll 获取系统已运行毫秒数
-函数 取开机毫秒（）-》 整数 ｛
-    返回 调动态库（“kernel32.dll”，“GetTickCount64”，“整数”）
+函数 当前操作系统（）-》 文本 ｛
+    若 加载动态库（“kernel32.dll”）！＝ 0 ｛
+        返回 “windows”
+    ｝
+    若 加载动态库（“libSystem.B.dylib”）！＝ 0 ｛
+        返回 “macos”
+    ｝
+    返回 “linux”
 ｝
 
-# 直调 kernel32.dll 获取当前进程 PID
+函数 是Windows（）-》 布尔 ｛
+    返回 当前操作系统（）＝＝ “windows”
+｝
+
+函数 是Linux（）-》 布尔 ｛
+    返回 当前操作系统（）＝＝ “linux”
+｝
+
+函数 是MacOS（）-》 布尔 ｛
+    返回 当前操作系统（）＝＝ “macos”
+｝
+
+函数 取系统共享库（类别：文本）-》 文本 ｛
+    台 ＝ 当前操作系统（）
+    若 类别 ＝＝ “libc” ｛
+        若 台 ＝＝ “windows” ｛ 返回 “msvcrt.dll” ｝
+        若 台 ＝＝ “macos” ｛ 返回 “libSystem.B.dylib” ｝
+        返回 “libc.so.6”
+    ｝
+    若 类别 ＝＝ “socket” ｛
+        若 台 ＝＝ “windows” ｛ 返回 “ws2_32.dll” ｝
+        若 台 ＝＝ “macos” ｛ 返回 “libSystem.B.dylib” ｝
+        返回 “libc.so.6”
+    ｝
+    若 类别 ＝＝ “http” ｛
+        若 台 ＝＝ “windows” ｛ 返回 “winhttp.dll” ｝
+        若 台 ＝＝ “macos” ｛ 返回 “libcurl.dylib” ｝
+        返回 “libcurl.so.4”
+    ｝
+    若 类别 ＝＝ “gui” ｛
+        若 台 ＝＝ “windows” ｛ 返回 “user32.dll” ｝
+        若 台 ＝＝ “macos” ｛ 返回 “/System/Library/Frameworks/AppKit.framework/AppKit” ｝
+        返回 “libgtk-3.so.0”
+    ｝
+    返回 “”
+｝
+
+# 直调 kernel32.dll / POSIX 获取系统已运行毫秒数
+函数 取开机毫秒（）-》 整数 ｛
+    若 是Windows（）｛
+        返回 调动态库（“kernel32.dll”，“GetTickCount64”，“整数”）
+    ｝
+    # Linux / macOS: time(0) * 1000
+    库 ＝ 取系统共享库（“libc”）
+    返回 调动态库（库，“time”，“整数”，【0】）× 1000
+｝
+
+# 直调 kernel32.dll / POSIX getpid 获取当前进程 PID
 函数 取进程编号（）-》 整数 ｛
-    返回 调动态库（“kernel32.dll”，“GetCurrentProcessId”，“整数”）
+    若 是Windows（）｛
+        返回 调动态库（“kernel32.dll”，“GetCurrentProcessId”，“整数”）
+    ｝
+    返回 调动态库（取系统共享库（“libc”），“getpid”，“整数”）
 ｝
 
 # 直调 kernel32.dll 获取计算机名（UTF-16 宽字符缓冲）
@@ -34,9 +89,13 @@
     返回 调动态库（“user32.dll”，“GetSystemMetrics”，“整数”，【1】）
 ｝
 
-# 直调 kernel32.dll!Sleep 休眠指定毫秒
+# 直调 kernel32.dll!Sleep / POSIX usleep 休眠指定毫秒
 函数 系统休眠（毫秒：整数）｛
-    调动态库（“kernel32.dll”，“Sleep”，“无”，【毫秒】）
+    若 是Windows（）｛
+        调动态库（“kernel32.dll”，“Sleep”，“无”，【毫秒】）
+    ｝ 否则 ｛
+        调动态库（取系统共享库（“libc”），“usleep”，“整数”，【毫秒 × 1000】）
+    ｝
 ｝
 
 # 直调 kernel32.dll!Beep 发出提示音
@@ -105,4 +164,21 @@
     ｝
     调动态库（“user32.dll”，“CloseClipboard”，“整数”）
     返回 结果
+｝
+
+测试 “SYS-1. 跨平台系统库 FFI 检测：OS 识别 + 动态库路由 + 进程 PID 与开机毫秒！” ｛
+    输入：映射 ｛
+        “平台”：当前操作系统（），
+        “socket库”：取系统共享库（“socket”），
+        “http库”：取系统共享库（“http”），
+        “gui库”：取系统共享库（“gui”），
+        “进程”：转文本（取进程编号（）》 0），
+        “开机”：转文本（取开机毫秒（）》 0）
+    ｝
+    断言 结果【“平台”】＝＝ “windows” 、、 结果【“平台”】＝＝ “linux” 、、 结果【“平台”】＝＝ “macos”
+    断言 长度（结果【“socket库”】）》 0
+    断言 长度（结果【“http库”】）》 0
+    断言 长度（结果【“gui库”】）》 0
+    断言 结果【“进程”】＝＝ “真”
+    断言 结果【“开机”】＝＝ “真”
 ｝

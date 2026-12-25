@@ -54,7 +54,7 @@ pub extern "C" fn ling_wasm_result_len() -> usize {
 
 #[no_mangle]
 pub extern "C" fn ling_wasm_version() -> usize {
-    set_result_str("1.0.0".to_string())
+    set_result_str("2.0.0".to_string())
 }
 
 unsafe fn read_utf8<'a>(ptr: *const u8, len: usize) -> &'a str {
@@ -352,9 +352,9 @@ mod tests {
         assert_eq!(sap["ok"], true);
         assert_eq!(sap["value"]["分类"], "退款");
         assert_eq!(sap["value"]["情绪分"], 5);
-        assert_eq!(ling_wasm_version(), "1.0.0".len());
+        assert_eq!(ling_wasm_version(), "2.0.0".len());
         let ver_str = unsafe { read_utf8(ling_wasm_result_ptr(), ling_wasm_result_len()) };
-        assert_eq!(ver_str, "1.0.0");
+        assert_eq!(ver_str, "2.0.0");
         let with_impl = "结构 盒 ｛ 值：整数 ｝\n实现 盒 ｛ 函数 取（自身）-》 整数 ｛ 返回 自身。值 ｝ ｝\n流程 主（）-》 整数 ｛ 返回 1 ｝\n";
         let impl_res = check_source_json(with_impl);
         assert_eq!(impl_res["ok"], true);

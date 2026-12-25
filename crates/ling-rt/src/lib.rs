@@ -1337,7 +1337,7 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
             .map(|(_, h)| h)
             .collect()
     });
-    // O(1) 零克隆快路径：避免高频 长度/追加 克隆整个大列表
+    // O(1) 零克隆快路径：避免高频 长度/追加/__iter_*/删除/所有键 克隆整个大列表或大映射
     if name == "长度" {
         let len = RT_CTX.with(|cell| {
             let guard = cell.borrow();
@@ -1369,6 +1369,95 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
             if pushed {
                 return list_h;
             }
+        }
+    }
+    if name == "__iter_item" || name == "__iter_key" || name == "__iter_val" {
+        if let (Some(&col_h), Some(&idx_h)) = (staged.first(), staged.get(1)) {
+            let idx = match read_value(idx_h) {
+                LingVal::Int(i) if i >= 0 => i as usize,
+                _ => return 0,
+            };
+            let out = RT_CTX.with(|cell| {
+                let guard = cell.borrow();
+                let ctx = guard.as_ref()?;
+                match ctx.heap.get(col_h as usize) {
+                    Some(LingVal::List(items)) => {
+                        if name == "__iter_key" {
+                            Some(LingVal::Int(idx as i64))
+                        } else {
+                            Some(items.get(idx).cloned().unwrap_or(LingVal::Null))
+                        }
+                    }
+                    Some(LingVal::Map(m)) => {
+                        let mut keys: Vec<&String> = m.keys().collect();
+                        keys.sort();
+                        if name == "__iter_val" {
+                            Some(
+                                keys.get(idx)
+                                    .and_then(|k| m.get(*k))
+                                    .cloned()
+                                    .unwrap_or(LingVal::Null),
+                            )
+                        } else {
+                            Some(
+                                keys.get(idx)
+                                    .map(|k| LingVal::Str((*k).clone()))
+                                    .unwrap_or(LingVal::Null),
+                            )
+                        }
+                    }
+                    _ => None,
+                }
+            });
+            return match out {
+                Some(v) => alloc_value(v),
+                None => 0,
+            };
+        }
+    }
+    if name == "删除" {
+        if let (Some(&target_h), Some(&key_h)) = (staged.first(), staged.get(1)) {
+            let key_val = read_value(key_h);
+            let removed = RT_CTX.with(|cell| {
+                let mut guard = cell.borrow_mut();
+                let Some(ctx) = guard.as_mut() else {
+                    return false;
+                };
+                match ctx.heap.get_mut(target_h as usize) {
+                    Some(LingVal::List(items)) => {
+                        if let LingVal::Int(i) = key_val {
+                            let idx = if i < 0 { items.len() as i64 + i } else { i };
+                            if idx >= 0 && (idx as usize) < items.len() {
+                                items.remove(idx as usize);
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        }
+                    }
+                    Some(LingVal::Map(m)) => m.remove(&key_val.to_display_string()).is_some(),
+                    _ => false,
+                }
+            });
+            return alloc_value(LingVal::Bool(removed));
+        }
+    }
+    if name == "所有键" {
+        if let Some(&col_h) = staged.first() {
+            let keys = RT_CTX.with(|cell| {
+                let guard = cell.borrow();
+                match guard.as_ref().and_then(|c| c.heap.get(col_h as usize)) {
+                    Some(LingVal::Map(m)) => {
+                        let mut ks: Vec<String> = m.keys().cloned().collect();
+                        ks.sort();
+                        ks.into_iter().map(LingVal::Str).collect()
+                    }
+                    _ => Vec::new(),
+                }
+            });
+            return alloc_value(LingVal::List(keys));
         }
     }
 
