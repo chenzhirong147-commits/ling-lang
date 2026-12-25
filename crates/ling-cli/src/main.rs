@@ -14,7 +14,8 @@ use ling_codegen_cranelift::{compile_to_object, CompiledProgram};
 use ling_mir::{lower, MirModule};
 use ling_parser::parse_file_with_imports;
 use ling_rt::{
-    alloc_value, init_runtime, read_value, take_assertion_failures, LingVal, RuntimeConfig,
+    alloc_value, gc_scope_enter, gc_scope_leave, init_runtime, read_value, take_assertion_failures,
+    LingVal, RuntimeConfig,
 };
 use ling_sema::check;
 use std::env;
@@ -632,6 +633,7 @@ fn main() {
             let mut failed = 0usize;
             for t in &tests {
                 let _ = take_assertion_failures();
+                let gc_mark = gc_scope_enter();
                 match compiled.call_native(&t.func_name, &[]) {
                     Ok(_) => {
                         let errs = take_assertion_failures();
@@ -651,6 +653,7 @@ fn main() {
                         println!("  [崩溃] {} -> {}", t.name, e);
                     }
                 }
+                gc_scope_leave(gc_mark);
             }
             println!(
                 "\n测试汇总: {} 通过, {} 失败 (共 {} 项)",
