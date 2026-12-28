@@ -79,7 +79,7 @@
     返回 “【纯灵语 WASM 打包成功】” ＋ js路径 ＋ “ (WASM=” ＋ 转文本（长度（字））＋ “ B, Base64=” ＋ 转文本（长度（编码））＋ “ B)”
 ｝
 
-函数 生成发行版清单（版本：文本 ＝ “2.0.0”，输出路径：文本 ＝ “dist/release_manifest.json”）-》 文本 ｛
+函数 生成发行版清单（版本：文本 ＝ “2.3.0”，输出路径：文本 ＝ “dist/release_manifest.json”）-》 文本 ｛
     清单 ＝ 映射 ｛
         “name”：“ling-lang”，
         “version”：版本，
@@ -87,6 +87,7 @@
         “backends”：“Win64 PE32+ / Linux x86-64 ELF64 / ARM64 macOS Mach-O / Linux AArch64 ELF64 / WebAssembly 1.0”，
         “wasm_selfhost”：“playground/ling_selfhost_checker.wasm”，
         “native_driver”：“dist/ling_native_s3.exe”，
+        “full_native_driver”：“dist/ling_full_native.exe”，
         “bootstrap_modules”：转文本（长度（列目录（“bootstrap”））），
         “stdlib_modules”：转文本（长度（列目录（“stdlib”）））
     ｝

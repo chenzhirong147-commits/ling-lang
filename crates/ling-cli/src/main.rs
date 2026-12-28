@@ -1,4 +1,5 @@
 mod bench;
+mod cache;
 mod dap;
 mod doc_gen;
 mod eval;
@@ -6,6 +7,7 @@ mod fmt;
 mod lsp;
 mod manifest;
 mod pkg;
+mod registry;
 mod repl;
 mod sdk_gen;
 mod serve;
@@ -25,6 +27,18 @@ use std::process::{self, Command};
 use std::time::Instant;
 
 fn main() {
+    // 为深度自举编译/字节码递归执行分配 32 MiB 栈，避免 Windows 默认 1 MiB 栈溢出
+    let handle = std::thread::Builder::new()
+        .name("ling-main".into())
+        .stack_size(32 * 1024 * 1024)
+        .spawn(real_main)
+        .expect("spawn ling-main thread");
+    if let Err(payload) = handle.join() {
+        std::panic::resume_unwind(payload);
+    }
+}
+
+fn real_main() {
     let raw_args: Vec<String> = env::args().collect();
     let env_selfhost = env::var("LING_SELFHOST").ok();
     let mut explicit_selfhost = env_selfhost
@@ -194,22 +208,232 @@ fn main() {
             }
             return;
         }
+        "cache" => {
+            let sub = args.get(2).map(|s| s.as_str()).unwrap_or("status");
+            let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            if selfhost {
+                let native_args = vec![
+                    "cache".to_string(),
+                    sub.to_string(),
+                    "--cwd".to_string(),
+                    cwd.to_string_lossy().to_string(),
+                ];
+                if let Some(res) = try_run_native_selfhost(&native_args) {
+                    match res {
+                        Ok((code, out)) => {
+                            print_normalized_stdout(&out);
+                            if code != 0 {
+                                process::exit(code);
+                            }
+                            return;
+                        }
+                        Err(e) => {
+                            eprintln!("0%-Rust 原生缓存管理失败，回退至 Rust 路径: {}", e);
+                        }
+                    }
+                }
+            }
+            match sub {
+                "clean" | "clear" | "清理" => match cache::clean_cache(&cwd) {
+                    Ok((cnt, bytes)) => {
+                        println!(
+                            "已清理增量编译缓存：移除 {} 项产物，释放 {:.2} KB",
+                            cnt,
+                            bytes as f64 / 1024.0
+                        );
+                    }
+                    Err(e) => {
+                        eprintln!("清理缓存失败: {}", e);
+                        process::exit(1);
+                    }
+                },
+                "status" | "stat" | "状态" => {
+                    let st = cache::inspect_cache(&cwd);
+                    println!("增量编译缓存目录: {}", st.cache_dir.display());
+                    println!(
+                        "已缓存构建产物: {} 项 | 总占用: {:.2} KB",
+                        st.entry_count,
+                        st.total_bytes as f64 / 1024.0
+                    );
+                    for (backend, cnt) in &st.by_backend {
+                        println!("  - 后端 {:<12}: {} 项", backend, cnt);
+                    }
+                }
+                other => {
+                    eprintln!("未知 cache 子命令 '{}'，可用: status | clean", other);
+                    process::exit(1);
+                }
+            }
+            return;
+        }
+        "registry" => {
+            if selfhost {
+                let native_args: Vec<String> = args[1..].to_vec();
+                if let Some(res) = try_run_native_selfhost_stdio(&native_args) {
+                    match res {
+                        Ok(code) => {
+                            if code != 0 {
+                                process::exit(code);
+                            }
+                            return;
+                        }
+                        Err(e) => {
+                            eprintln!("0%-Rust 原生包注册中心启动失败，回退至 Rust 路径: {}", e);
+                        }
+                    }
+                }
+            }
+            let sub = args.get(2).map(|s| s.as_str()).unwrap_or("serve");
+            if sub != "serve" && sub != "启动" {
+                eprintln!("用法: ling registry serve [--host 127.0.0.1] [--port 7878] [--data-dir .ling_registry] [--token <密钥>]");
+                process::exit(1);
+            }
+            let mut host = "127.0.0.1".to_string();
+            let mut port: u16 = 7878;
+            let mut data_dir = PathBuf::from(".ling_registry");
+            let mut token = env::var("LING_REGISTRY_TOKEN").ok().filter(|s| !s.is_empty());
+            let mut i = 3;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--host" if i + 1 < args.len() => {
+                        host = args[i + 1].clone();
+                        i += 1;
+                    }
+                    "--port" | "-p" if i + 1 < args.len() => {
+                        port = args[i + 1].parse().unwrap_or(7878);
+                        i += 1;
+                    }
+                    "--data-dir" | "-d" if i + 1 < args.len() => {
+                        data_dir = PathBuf::from(&args[i + 1]);
+                        i += 1;
+                    }
+                    "--token" if i + 1 < args.len() => {
+                        token = Some(args[i + 1].clone());
+                        i += 1;
+                    }
+                    _ => {}
+                }
+                i += 1;
+            }
+            let cfg = registry::RegistryServerConfig {
+                host,
+                port,
+                data_dir,
+                auth_token: token,
+            };
+            if let Err(e) = registry::run_registry_server(cfg) {
+                eprintln!("启动包注册中心失败: {}", e);
+                process::exit(1);
+            }
+            return;
+        }
+        "publish" => {
+            if selfhost {
+                let native_args: Vec<String> = args[1..].to_vec();
+                if let Some(res) = try_run_native_selfhost(&native_args) {
+                    match res {
+                        Ok((code, out)) => {
+                            print_normalized_stdout(&out);
+                            if code != 0 {
+                                process::exit(code);
+                            }
+                            return;
+                        }
+                        Err(e) => {
+                            eprintln!("0%-Rust 原生包发布失败，回退至 Rust 路径: {}", e);
+                        }
+                    }
+                }
+            }
+            let mut reg_url = registry::default_registry_url();
+            let mut token = env::var("LING_REGISTRY_TOKEN").ok().filter(|s| !s.is_empty());
+            let mut pkg_dir = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            let mut desc: Option<String> = None;
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--registry" | "-r" if i + 1 < args.len() => {
+                        reg_url = args[i + 1].clone();
+                        i += 1;
+                    }
+                    "--token" if i + 1 < args.len() => {
+                        token = Some(args[i + 1].clone());
+                        i += 1;
+                    }
+                    "--dir" if i + 1 < args.len() => {
+                        pkg_dir = PathBuf::from(&args[i + 1]);
+                        i += 1;
+                    }
+                    "--desc" | "--description" if i + 1 < args.len() => {
+                        desc = Some(args[i + 1].clone());
+                        i += 1;
+                    }
+                    _ => {}
+                }
+                i += 1;
+            }
+            if let Err(e) = registry::cmd_publish(&pkg_dir, &reg_url, token.as_deref(), desc.as_deref()) {
+                eprintln!("{}", e);
+                process::exit(1);
+            }
+            return;
+        }
+        "search" => {
+            if selfhost {
+                let native_args: Vec<String> = args[1..].to_vec();
+                if let Some(res) = try_run_native_selfhost(&native_args) {
+                    match res {
+                        Ok((code, out)) => {
+                            print_normalized_stdout(&out);
+                            if code != 0 {
+                                process::exit(code);
+                            }
+                            return;
+                        }
+                        Err(e) => {
+                            eprintln!("0%-Rust 原生包搜索失败，回退至 Rust 路径: {}", e);
+                        }
+                    }
+                }
+            }
+            let mut reg_url = registry::default_registry_url();
+            let mut kw = String::new();
+            let mut i = 2;
+            while i < args.len() {
+                if (args[i] == "--registry" || args[i] == "-r") && i + 1 < args.len() {
+                    reg_url = args[i + 1].clone();
+                    i += 1;
+                } else if !args[i].starts_with('-') && kw.is_empty() {
+                    kw = args[i].clone();
+                }
+                i += 1;
+            }
+            if let Err(e) = registry::cmd_search(&reg_url, &kw) {
+                eprintln!("{}", e);
+                process::exit(1);
+            }
+            return;
+        }
         "add" => {
             let Some(pkg_name) = args.get(2) else {
-                eprintln!("用法: ling add <包名> <本地路径|Git地址|URL> [--rev <分支/标签>]");
+                eprintln!("用法: ling add <包名> <本地路径|Git地址|URL|registry:版本> [--rev <分支/标签>] [--registry <地址>]");
                 process::exit(1);
             };
             let Some(src_arg) = args.get(3) else {
-                eprintln!("用法: ling add <包名> <本地路径|Git地址|URL> [--rev <分支/标签>]");
+                eprintln!("用法: ling add <包名> <本地路径|Git地址|URL|registry:版本> [--rev <分支/标签>] [--registry <地址>]");
                 process::exit(1);
             };
             let mut rev: Option<&str> = None;
+            let mut reg_override: Option<&str> = None;
             let mut i = 4;
             while i < args.len() {
                 if (args[i] == "--rev" || args[i] == "--branch" || args[i] == "--tag")
                     && i + 1 < args.len()
                 {
                     rev = Some(args[i + 1].as_str());
+                    i += 1;
+                } else if (args[i] == "--registry" || args[i] == "-r") && i + 1 < args.len() {
+                    reg_override = Some(args[i + 1].as_str());
                     i += 1;
                 }
                 i += 1;
@@ -228,6 +452,10 @@ fn main() {
                     native_args.push("--rev".to_string());
                     native_args.push(r.to_string());
                 }
+                if let Some(reg) = reg_override {
+                    native_args.push("--registry".to_string());
+                    native_args.push(reg.to_string());
+                }
                 if let Some(res) = try_run_native_selfhost(&native_args) {
                     match res {
                         Ok((code, out)) => {
@@ -244,8 +472,14 @@ fn main() {
                 }
                 match run_selfhost_ling_fn(
                     "bootstrap/灵语包管理器.ling",
-                    "添加依赖CLI",
-                    &[cwd_str, pkg_name.clone(), src_arg.clone(), rev.unwrap_or("").to_string()],
+                    "添加依赖带注册中心CLI",
+                    &[
+                        cwd_str,
+                        pkg_name.clone(),
+                        src_arg.clone(),
+                        rev.unwrap_or("").to_string(),
+                        reg_override.unwrap_or("").to_string(),
+                    ],
                 ) {
                     Ok(out) => {
                         println!("{}", out);
@@ -260,7 +494,7 @@ fn main() {
                     }
                 }
             }
-            if let Err(e) = pkg::cmd_add(&cwd, pkg_name, src_arg, rev) {
+            if let Err(e) = pkg::cmd_add_with_registry(&cwd, pkg_name, src_arg, rev, reg_override) {
                 eprintln!("添加依赖失败: {}", e);
                 process::exit(1);
             }
@@ -1267,6 +1501,62 @@ fn main() {
             let is_arm64 = opts.backend.eq_ignore_ascii_case("arm64")
                 || opts.backend.eq_ignore_ascii_case("macho-arm64")
                 || opts.backend.eq_ignore_ascii_case("elf-arm64");
+            let explicit_cranelift = opts.backend.eq_ignore_ascii_case("cranelift");
+            let use_stage7 = !is_wasm
+                && !is_elf
+                && !is_arm64
+                && ((!explicit_cranelift && selfhost)
+                    || opts.backend.eq_ignore_ascii_case("stage7")
+                    || opts.backend.eq_ignore_ascii_case("stage7-mir")
+                    || opts.backend.eq_ignore_ascii_case("stage7-ast"));
+            let cache_backend = if is_wasm {
+                "wasm"
+            } else if is_elf {
+                "elf64"
+            } else if is_arm64 {
+                if opts.backend.eq_ignore_ascii_case("elf-arm64") {
+                    "elf-arm64"
+                } else {
+                    "macho-arm64"
+                }
+            } else if use_stage7 {
+                if opts.backend.eq_ignore_ascii_case("stage7-ast") {
+                    "stage7-ast"
+                } else {
+                    "stage7-mir"
+                }
+            } else if opts.emit_obj_only {
+                "cranelift-obj"
+            } else {
+                "cranelift-exe"
+            };
+            let cache_target_path = if !is_wasm && !is_elf && !is_arm64 && !use_stage7 && opts.emit_obj_only {
+                opts.output.with_extension("obj")
+            } else {
+                opts.output.clone()
+            };
+            let cache_entry_key = opts.entry.clone().unwrap_or_default();
+            let cache_extra = format!("gui={:?}", opts.gui);
+            let build_cache_lookup = if !opts.no_cache {
+                cache::prepare_build_cache(Path::new(file_path), cache_backend, &cache_entry_key, &cache_extra).ok()
+            } else {
+                None
+            };
+            if let Some(ref lookup) = build_cache_lookup {
+                if let Some(meta) = cache::try_restore_cached_artifact(lookup, &cache_target_path) {
+                    println!(
+                        "【增量缓存命中】{} -> {} [后端={}, 指纹={}, 依赖 {} 个文件, {} 字节, 耗时 {}ms]",
+                        file_path,
+                        cache_target_path.display(),
+                        cache_backend,
+                        &meta.fingerprint[..12.min(meta.fingerprint.len())],
+                        meta.dep_count,
+                        meta.size_bytes,
+                        started.elapsed().as_millis()
+                    );
+                    return;
+                }
+            }
             if is_wasm || is_elf || is_arm64 {
                 if let Some(parent) = opts.output.parent() {
                     if !parent.as_os_str().is_empty() {
@@ -1294,6 +1584,9 @@ fn main() {
                             println!("{} (耗时 {}ms, 0%-Rust原生快路径)", trimmed, started.elapsed().as_millis());
                             if code != 0 || trimmed.contains("失败") {
                                 process::exit(if code != 0 { code } else { 1 });
+                            }
+                            if let Some(ref lookup) = build_cache_lookup {
+                                let _ = cache::store_cached_artifact(lookup, Path::new(file_path), cache_backend, &cache_entry_key, &opts.output);
                             }
                             return;
                         }
@@ -1326,13 +1619,11 @@ fn main() {
                 if res.contains("失败") {
                     process::exit(1);
                 }
+                if let Some(ref lookup) = build_cache_lookup {
+                    let _ = cache::store_cached_artifact(lookup, Path::new(file_path), cache_backend, &cache_entry_key, &opts.output);
+                }
                 return;
             }
-            let explicit_cranelift = opts.backend.eq_ignore_ascii_case("cranelift");
-            let use_stage7 = (!explicit_cranelift && selfhost)
-                || opts.backend.eq_ignore_ascii_case("stage7")
-                || opts.backend.eq_ignore_ascii_case("stage7-mir")
-                || opts.backend.eq_ignore_ascii_case("stage7-ast");
             if use_stage7 {
                 if let Some(parent) = opts.output.parent() {
                     if !parent.as_os_str().is_empty() {
@@ -1370,6 +1661,9 @@ fn main() {
                                 if code != 0 || trimmed.contains("失败") {
                                     process::exit(if code != 0 { code } else { 1 });
                                 }
+                                if let Some(ref lookup) = build_cache_lookup {
+                                    let _ = cache::store_cached_artifact(lookup, Path::new(file_path), cache_backend, &cache_entry_key, &opts.output);
+                                }
                                 return;
                             }
                             Err(e) => {
@@ -1400,6 +1694,9 @@ fn main() {
                 println!("{} (耗时 {}ms)", res, started.elapsed().as_millis());
                 if res.contains("失败") {
                     process::exit(1);
+                }
+                if let Some(ref lookup) = build_cache_lookup {
+                    let _ = cache::store_cached_artifact(lookup, Path::new(file_path), cache_backend, &cache_entry_key, &opts.output);
                 }
                 return;
             }
@@ -1432,6 +1729,9 @@ fn main() {
             });
 
             if opts.emit_obj_only {
+                if let Some(ref lookup) = build_cache_lookup {
+                    let _ = cache::store_cached_artifact(lookup, Path::new(file_path), cache_backend, &cache_entry_key, &obj_path);
+                }
                 println!(
                     "已生成原生目标文件: {} ({} 字节, 耗时 {}ms)",
                     obj_path.display(),
@@ -1467,6 +1767,9 @@ fn main() {
 
             if !opts.keep_obj {
                 let _ = fs::remove_file(&obj_path);
+            }
+            if let Some(ref lookup) = build_cache_lookup {
+                let _ = cache::store_cached_artifact(lookup, Path::new(file_path), cache_backend, &cache_entry_key, &opts.output);
             }
 
             let exe_size = fs::metadata(&opts.output).map(|m| m.len()).unwrap_or(0);
@@ -1651,6 +1954,7 @@ struct BuildOpts {
     keep_obj: bool,
     gui: Option<bool>,
     backend: String,
+    no_cache: bool,
 }
 
 fn parse_build_opts(file_path: &str, rest: &[String]) -> BuildOpts {
@@ -1671,6 +1975,7 @@ fn parse_build_opts(file_path: &str, rest: &[String]) -> BuildOpts {
         keep_obj: false,
         gui: None,
         backend: String::new(),
+        no_cache: false,
     };
     let mut i = 0;
     while i < rest.len() {
@@ -1697,6 +2002,7 @@ fn parse_build_opts(file_path: &str, rest: &[String]) -> BuildOpts {
             "--keep-obj" => opts.keep_obj = true,
             "--gui" => opts.gui = Some(true),
             "--console" => opts.gui = Some(false),
+            "--no-cache" => opts.no_cache = true,
             _ => {}
         }
         i += 1;
@@ -2129,15 +2435,19 @@ fn detect_rust_sysroot() -> Result<PathBuf, String> {
 
 fn print_usage() {
     eprintln!(
-        "灵语（Ling）v2.1 原生 AI 与通用编程语言编译器 (全栈 0%-Rust 原生不动点快路径 + Stage-7 v5/ELF64/ARM64/WASM + 0%-Rust WASM游乐场)\n\n\
+        "灵语（Ling）v2.3 原生 AI 与通用编程语言编译器 (全栈 0%-Rust 原生不动点快路径 + Stage-7 v5/ELF64/ARM64/WASM + 0%-Rust WASM游乐场)\n\n\
          全局开关:\n\
            默认模式                                      全部工具链命令（init/add/install/remove/pkg/repl/check/fmt/doc/gen/dump-ast/dump-ir/bench/eval/build/lsp/dap/serve）直连 0%-Rust 全量自举原生引擎\n\
            --selfhost / LING_SELFHOST=1                  连同 run/test 也切换至 0%-Rust 原生自举解释器\n\
            --rust / LING_SELFHOST=0                      显式回退至传统 Rust 编译工具链\n\n\
          用法:\n\
            ling init [项目目录]                          创建灵语起步项目模板（含 ling.toml）\n\
-           ling add <包名> <路径|Git|URL> [--rev 分支]   添加纯 .ling 依赖并写入 ling.toml / ling.lock\n\
+           ling add <包名> <路径|Git|URL|registry:版本> [--rev 分支] [--registry 地址]  添加纯 .ling 依赖并写入 ling.toml / ling.lock\n\
            ling install / remove <包名> / pkg list       还原锁定依赖 / 移除依赖 / 查看依赖清单\n\
+           ling registry serve [-p 7878] [--token 密钥]  启动私有/公共纯 .ling 包注册中心 HTTP 服务\n\
+           ling publish [--registry 地址] [--token 密钥] 打包发布当前灵语模块至包注册中心\n\
+           ling search [关键词] [--registry 地址]        搜索包注册中心已发布模块\n\
+           ling cache status|clean                       查看或清理内容寻址增量编译缓存 (.ling_cache)\n\
            ling repl [--mock] [--cache]                  启动交互式中文 REPL 解释终端\n\
            ling check [文件.ling]                        词法/语法/深度静态类型检查\n\
            ling fmt <文件.ling> [-w]                     统一缩进并自动转换为纯中文符号\n\
@@ -2148,7 +2458,7 @@ fn print_usage() {
            ling gen <文件.ling> --target python|ts [-o]  生成强类型 Python / TS SDK\n\
            ling run [文件.ling] [选项]                   运行灵语程序\n\
            ling serve [文件.ling] [-p 8080] [--watch] [--sessions-dir 目录]  启动 REST/OpenAI/SSE API 服务\n\
-           ling build [文件.ling] [--backend stage7|wasm|elf|arm64|macho-arm64|elf-arm64|cranelift] [-o 产物]\n\
+           ling build [文件.ling] [--backend stage7|wasm|elf|arm64|macho-arm64|elf-arm64|cranelift] [--no-cache] [-o 产物]\n\
            ling test [文件.ling] [--mock] [--cache]      运行内置测试块\n\
            ling dump-ast / dump-ir / dump-clif <文件>    查看 AST / MIR / Cranelift IR\n\
            ling --version                                查看版本号"

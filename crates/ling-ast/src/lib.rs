@@ -28,6 +28,8 @@ pub struct TraitDecl {
     #[serde(default)]
     pub type_params: Vec<String>,
     #[serde(default)]
+    pub type_bounds: Vec<(String, String)>,
+    #[serde(default)]
     pub is_private: bool,
     pub doc: Option<String>,
     pub methods: Vec<TraitMethodDecl>,

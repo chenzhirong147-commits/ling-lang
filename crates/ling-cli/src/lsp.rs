@@ -33,6 +33,10 @@ pub fn run_lsp_server() {
                             "hoverProvider": true,
                             "definitionProvider": true,
                             "referencesProvider": true,
+                            "documentSymbolProvider": true,
+                            "signatureHelpProvider": {
+                                "triggerCharacters": ["（", "(", "，", ","]
+                            },
                             "renameProvider": {
                                 "prepareProvider": true
                             },
@@ -178,6 +182,26 @@ pub fn run_lsp_server() {
                     .map(|src| compute_code_actions(uri, src, &msg["params"]["context"]["diagnostics"]))
                     .unwrap_or_else(|| json!([]));
                 let resp = json!({ "jsonrpc": "2.0", "id": id, "result": actions });
+                write_lsp_message(&mut writer, &resp);
+            }
+            "textDocument/documentSymbol" => {
+                let uri = msg["params"]["textDocument"]["uri"].as_str().unwrap_or("");
+                let symbols = docs
+                    .get(uri)
+                    .map(|src| compute_document_symbols(src))
+                    .unwrap_or_else(|| json!([]));
+                let resp = json!({ "jsonrpc": "2.0", "id": id, "result": symbols });
+                write_lsp_message(&mut writer, &resp);
+            }
+            "textDocument/signatureHelp" => {
+                let uri = msg["params"]["textDocument"]["uri"].as_str().unwrap_or("");
+                let line = msg["params"]["position"]["line"].as_u64().unwrap_or(0) as usize;
+                let col = msg["params"]["position"]["character"].as_u64().unwrap_or(0) as usize;
+                let sig = docs
+                    .get(uri)
+                    .and_then(|src| compute_signature_help(src, line, col))
+                    .unwrap_or(Value::Null);
+                let resp = json!({ "jsonrpc": "2.0", "id": id, "result": sig });
                 write_lsp_message(&mut writer, &resp);
             }
             _ => {
@@ -548,6 +572,8 @@ fn compute_completions(source: &str, line: usize, col: usize) -> Vec<Value> {
         ("发送", "发送（通道句柄，值）-》 布尔"),
         ("接收", "接收（通道句柄）-》 任意"),
         ("尝试接收", "尝试接收（通道句柄）-》 任意"),
+        ("限时接收", "限时接收（通道句柄，超时毫秒）-》 任意"),
+        ("选择通道", "选择通道（通道列表，超时毫秒？）-》 映射《文本，任意》"),
         ("关闭通道", "关闭通道（通道句柄）-》 布尔"),
         ("左移", "左移（整数，位数）-》 整数"),
         ("右移", "右移（整数，位数）-》 整数"),
@@ -575,6 +601,12 @@ fn compute_completions(source: &str, line: usize, col: usize) -> Vec<Value> {
                     "kind": 22,
                     "detail": format!("结构 ({} 个字段)", s.fields.len()),
                     "documentation": s.doc.clone().unwrap_or_default()
+                })),
+                TopDecl::Trait(tr) => items.push(json!({
+                    "label": tr.name,
+                    "kind": 8,
+                    "detail": format!("接口 ({} 个方法)", tr.methods.len()),
+                    "documentation": tr.doc.clone().unwrap_or_default()
                 })),
                 TopDecl::TypeAlias(ta) => items.push(json!({
                     "label": ta.name,
@@ -626,6 +658,43 @@ fn compute_hover(source: &str, line: usize, col: usize) -> Option<Value> {
                 }
                 md.push_str("```");
                 return Some(json!({ "contents": { "kind": "markdown", "value": md } }));
+            }
+            TopDecl::Trait(tr) => {
+                if tr.name == word {
+                    let mut md = format!("**接口 `{}`**\n\n```ling\n", tr.name);
+                    for m in &tr.methods {
+                        let ps: Vec<String> = m
+                            .params
+                            .iter()
+                            .map(|p| format!("{}：{}", p.name, format_type_expr(&p.ty)))
+                            .collect();
+                        let def_mark = if m.default_body.is_some() { "  # 含默认实现" } else { "" };
+                        md.push_str(&format!(
+                            "函数 {}（{}）-》 {}{}\n",
+                            m.name,
+                            ps.join("，"),
+                            format_type_expr(&m.ret_ty),
+                            def_mark
+                        ));
+                    }
+                    md.push_str("```");
+                    return Some(json!({ "contents": { "kind": "markdown", "value": md } }));
+                }
+                if let Some(m) = tr.methods.iter().find(|m| m.name == word) {
+                    let ps: Vec<String> = m
+                        .params
+                        .iter()
+                        .map(|p| format!("{}：{}", p.name, format_type_expr(&p.ty)))
+                        .collect();
+                    let md = format!(
+                        "**接口 `{}` 方法**\n```ling\n函数 {}（{}）-》 {}\n```",
+                        tr.name,
+                        m.name,
+                        ps.join("，"),
+                        format_type_expr(&m.ret_ty)
+                    );
+                    return Some(json!({ "contents": { "kind": "markdown", "value": md } }));
+                }
             }
             TopDecl::Task(t) if t.name == word => {
                 let params: Vec<String> = t
@@ -722,6 +791,8 @@ fn compute_definition(uri: &str, source: &str, line: usize, col: usize) -> Optio
     let prog = parse(source).ok()?;
     let target_span: Option<Span> = prog.decls.iter().find_map(|d| match d {
         TopDecl::Struct(s) if s.name == word => Some(s.span),
+        TopDecl::Trait(tr) if tr.name == word => Some(tr.span),
+        TopDecl::Trait(tr) => tr.methods.iter().find(|m| m.name == word).map(|m| m.span),
         TopDecl::TypeAlias(ta) if ta.name == word => Some(ta.span),
         TopDecl::Const(c) if c.name == word => Some(c.span),
         TopDecl::Task(t) if t.name == word => Some(t.span),
@@ -885,6 +956,349 @@ fn clamp_char_boundary(s: &str, mut off: usize) -> usize {
         off -= 1;
     }
     off
+}
+
+fn compute_document_symbols(source: &str) -> Value {
+    let Ok(prog) = parse(source) else {
+        return json!([]);
+    };
+    let mut syms = Vec::new();
+    for decl in &prog.decls {
+        match decl {
+            TopDecl::Trait(tr) => {
+                let children: Vec<Value> = tr
+                    .methods
+                    .iter()
+                    .map(|m| {
+                        let r = span_to_lsp_range(source, m.span);
+                        json!({
+                            "name": m.name,
+                            "detail": format!("-> {}", format_type_expr(&m.ret_ty)),
+                            "kind": 6,
+                            "range": r,
+                            "selectionRange": r
+                        })
+                    })
+                    .collect();
+                let r = span_to_lsp_range(source, tr.span);
+                syms.push(json!({
+                    "name": tr.name,
+                    "detail": "接口",
+                    "kind": 11,
+                    "range": r,
+                    "selectionRange": r,
+                    "children": children
+                }));
+            }
+            TopDecl::Struct(s) => {
+                let mut children: Vec<Value> = s
+                    .fields
+                    .iter()
+                    .map(|f| {
+                        let r = span_to_lsp_range(source, f.span);
+                        json!({
+                            "name": f.name,
+                            "detail": format_type_expr(&f.ty),
+                            "kind": 8,
+                            "range": r,
+                            "selectionRange": r
+                        })
+                    })
+                    .collect();
+                for d2 in &prog.decls {
+                    if let TopDecl::Impl(im) = d2 {
+                        if im.target == s.name {
+                            for m in &im.methods {
+                                let r = span_to_lsp_range(source, m.span);
+                                children.push(json!({
+                                    "name": m.name,
+                                    "detail": format!("-> {}", format_type_expr(&m.ret_ty)),
+                                    "kind": 6,
+                                    "range": r,
+                                    "selectionRange": r
+                                }));
+                            }
+                        }
+                    }
+                }
+                let r = span_to_lsp_range(source, s.span);
+                syms.push(json!({
+                    "name": s.name,
+                    "detail": "结构",
+                    "kind": 23,
+                    "range": r,
+                    "selectionRange": r,
+                    "children": children
+                }));
+            }
+            TopDecl::TypeAlias(ta) => {
+                let r = span_to_lsp_range(source, ta.span);
+                syms.push(json!({
+                    "name": ta.name,
+                    "detail": format_type_expr(&ta.ty),
+                    "kind": 10,
+                    "range": r,
+                    "selectionRange": r
+                }));
+            }
+            TopDecl::Const(c) => {
+                let r = span_to_lsp_range(source, c.span);
+                syms.push(json!({
+                    "name": c.name,
+                    "detail": "常量",
+                    "kind": 14,
+                    "range": r,
+                    "selectionRange": r
+                }));
+            }
+            TopDecl::Task(t) => {
+                let r = span_to_lsp_range(source, t.span);
+                syms.push(json!({
+                    "name": t.name,
+                    "detail": format!("任务 -> {}", format_type_expr(&t.ret_ty)),
+                    "kind": 12,
+                    "range": r,
+                    "selectionRange": r
+                }));
+            }
+            TopDecl::Flow(f) => {
+                let r = span_to_lsp_range(source, f.span);
+                syms.push(json!({
+                    "name": f.name,
+                    "detail": format!("-> {}", format_type_expr(&f.ret_ty)),
+                    "kind": 12,
+                    "range": r,
+                    "selectionRange": r
+                }));
+            }
+            TopDecl::Tool(t) => {
+                let r = span_to_lsp_range(source, t.span);
+                syms.push(json!({
+                    "name": t.name,
+                    "detail": format!("工具 ({})", t.source),
+                    "kind": 6,
+                    "range": r,
+                    "selectionRange": r
+                }));
+            }
+            TopDecl::Model(m) => {
+                let r = span_to_lsp_range(source, m.span);
+                syms.push(json!({
+                    "name": m.name,
+                    "detail": "模型",
+                    "kind": 2,
+                    "range": r,
+                    "selectionRange": r
+                }));
+            }
+            TopDecl::Policy(p) => {
+                let r = span_to_lsp_range(source, p.span);
+                syms.push(json!({
+                    "name": p.name,
+                    "detail": "策略",
+                    "kind": 19,
+                    "range": r,
+                    "selectionRange": r
+                }));
+            }
+            _ => {}
+        }
+    }
+    json!(syms)
+}
+
+fn find_enclosing_call(source: &str, line: usize, col: usize) -> Option<(String, usize)> {
+    let off = lsp_pos_to_offset(source, line, col);
+    let prefix = &source[..off.min(source.len())];
+    let chars: Vec<char> = prefix.chars().collect();
+    let mut depth = 0i32;
+    let mut commas = 0usize;
+    let mut open_idx = None;
+    for i in (0..chars.len()).rev() {
+        match chars[i] {
+            ')' | '）' => depth += 1,
+            '(' | '（' => {
+                if depth == 0 {
+                    open_idx = Some(i);
+                    break;
+                }
+                depth -= 1;
+            }
+            ',' | '，' if depth == 0 => commas += 1,
+            _ => {}
+        }
+    }
+    let mut end = open_idx?;
+    while end > 0 && chars[end - 1].is_whitespace() {
+        end -= 1;
+    }
+    let mut start = end;
+    while start > 0 && is_word_char(chars[start - 1]) {
+        start -= 1;
+    }
+    if start == end {
+        return None;
+    }
+    let callee: String = chars[start..end].iter().collect();
+    Some((callee, commas))
+}
+
+fn compute_signature_help(source: &str, line: usize, col: usize) -> Option<Value> {
+    let (callee, active_param) = find_enclosing_call(source, line, col)?;
+    let mut signatures: Vec<Value> = Vec::new();
+
+    // 尝试解析完整源码，若光标在未闭合调用处导致语法错误则截断当前行后再试
+    let prog = parse(source).ok().or_else(|| {
+        let mut lines: Vec<&str> = source.lines().collect();
+        if line < lines.len() {
+            lines[line] = "";
+            parse(&lines.join("\n")).ok()
+        } else {
+            None
+        }
+    });
+
+    if let Some(prog) = prog {
+        let mut push_fn_sig = |label: String, params: &[ling_ast::Param], doc: Option<&str>| {
+            let param_infos: Vec<Value> = params
+                .iter()
+                .map(|p| json!({ "label": format!("{}：{}", p.name, format_type_expr(&p.ty)) }))
+                .collect();
+            signatures.push(json!({
+                "label": label,
+                "documentation": doc.unwrap_or(""),
+                "parameters": param_infos
+            }));
+        };
+        for decl in &prog.decls {
+            match decl {
+                TopDecl::Flow(f) if f.name == callee => {
+                    let ps: Vec<String> = f
+                        .params
+                        .iter()
+                        .map(|p| format!("{}：{}", p.name, format_type_expr(&p.ty)))
+                        .collect();
+                    push_fn_sig(
+                        format!("函数 {}（{}）-》 {}", f.name, ps.join("，"), format_type_expr(&f.ret_ty)),
+                        &f.params,
+                        f.doc.as_deref(),
+                    );
+                }
+                TopDecl::Task(t) if t.name == callee => {
+                    let ps: Vec<String> = t
+                        .params
+                        .iter()
+                        .map(|p| format!("{}：{}", p.name, format_type_expr(&p.ty)))
+                        .collect();
+                    push_fn_sig(
+                        format!("任务 {}（{}）-》 {}", t.name, ps.join("，"), format_type_expr(&t.ret_ty)),
+                        &t.params,
+                        t.doc.as_deref(),
+                    );
+                }
+                TopDecl::Tool(t) if t.name == callee => {
+                    let ps: Vec<String> = t
+                        .params
+                        .iter()
+                        .map(|p| format!("{}：{}", p.name, format_type_expr(&p.ty)))
+                        .collect();
+                    let rt = t.ret_ty.as_ref().map(format_type_expr).unwrap_or_else(|| "文本".into());
+                    push_fn_sig(
+                        format!("工具 {}（{}）-》 {}", t.name, ps.join("，"), rt),
+                        &t.params,
+                        t.doc.as_deref(),
+                    );
+                }
+                TopDecl::Impl(im) => {
+                    for m in &im.methods {
+                        if m.name == callee {
+                            let visible_params: Vec<ling_ast::Param> = m
+                                .params
+                                .iter()
+                                .filter(|p| p.name != "自身" && p.name != "本身")
+                                .cloned()
+                                .collect();
+                            let ps: Vec<String> = visible_params
+                                .iter()
+                                .map(|p| format!("{}：{}", p.name, format_type_expr(&p.ty)))
+                                .collect();
+                            push_fn_sig(
+                                format!("{}.{}（{}）-》 {}", im.target, m.name, ps.join("，"), format_type_expr(&m.ret_ty)),
+                                &visible_params,
+                                m.doc.as_deref(),
+                            );
+                        }
+                    }
+                }
+                TopDecl::Trait(tr) => {
+                    for m in &tr.methods {
+                        if m.name == callee {
+                            let visible_params: Vec<ling_ast::Param> = m
+                                .params
+                                .iter()
+                                .filter(|p| p.name != "自身" && p.name != "本身")
+                                .cloned()
+                                .collect();
+                            let ps: Vec<String> = visible_params
+                                .iter()
+                                .map(|p| format!("{}：{}", p.name, format_type_expr(&p.ty)))
+                                .collect();
+                            push_fn_sig(
+                                format!("接口 {}.{}（{}）-》 {}", tr.name, m.name, ps.join("，"), format_type_expr(&m.ret_ty)),
+                                &visible_params,
+                                m.doc.as_deref(),
+                            );
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    if signatures.is_empty() {
+        let builtins: &[(&str, &str)] = &[
+            ("长度", "长度（值）-》 整数"),
+            ("追加", "追加（列表，元素）-》 无"),
+            ("包含", "包含（文本或列表，目标）-》 布尔"),
+            ("分割", "分割（文本，分隔符）-》 文本【】"),
+            ("拼接", "拼接（列表，分隔符）-》 文本"),
+            ("替换", "替换（文本，旧串，新串）-》 文本"),
+            ("截取", "截取（文本，起始，结束）-》 文本"),
+            ("位与", "位与（甲：整数，乙：整数）-》 整数"),
+            ("位或", "位或（甲：整数，乙：整数）-》 整数"),
+            ("位异或", "位异或（甲：整数，乙：整数）-》 整数"),
+            ("位非", "位非（甲：整数）-》 整数"),
+            ("左移", "左移（甲：整数，位数：整数）-》 整数"),
+            ("右移", "右移（甲：整数，位数：整数）-》 整数"),
+            ("无符号右移", "无符号右移（甲：整数，位数：整数）-》 整数"),
+            ("文本转字节", "文本转字节（文本）-》 整数【】"),
+            ("字节转文本", "字节转文本（字节表：整数【】）-》 文本"),
+            ("限时接收", "限时接收（通道句柄：整数，超时毫秒：整数）-》 任意"),
+            ("选择通道", "选择通道（通道列表：整数【】，超时毫秒：整数？）-》 映射《文本，任意》"),
+            ("读文件", "读文件（路径：文本）-》 文本"),
+            ("写文件", "写文件（路径：文本，内容：文本）-》 布尔"),
+            ("正则匹配", "正则匹配（文本，模式）-》 布尔"),
+            ("序列化", "序列化（值）-》 文本"),
+            ("反序列化", "反序列化（JSON文本）-》 任意"),
+            ("格式化", "格式化（模板，实参...）-》 文本"),
+        ];
+        if let Some((_, sig_label)) = builtins.iter().find(|(n, _)| *n == callee) {
+            signatures.push(json!({
+                "label": sig_label,
+                "documentation": "灵语内置函数"
+            }));
+        }
+    }
+
+    if signatures.is_empty() {
+        return None;
+    }
+    Some(json!({
+        "signatures": signatures,
+        "activeSignature": 0,
+        "activeParameter": active_param
+    }))
 }
 
 fn next_char_boundary(s: &str, off: usize) -> usize {
@@ -1056,6 +1470,45 @@ mod tests {
         assert!(compute_definition(uri, valid_src, 1, 3).is_some());
         assert!(compute_definition(uri, valid_src, 4, 8).is_some());
         assert!(compute_hover(valid_src, 4, 8).is_some());
+    }
+
+    #[test]
+    fn test_lsp_document_symbols_signature_help_and_trait_support() {
+        let src = "接口 可算 ｛\n\
+                   \x20\x20\x20\x20函数 求值（自身，倍率：整数）-》 整数\n\
+                   ｝\n\
+                   结构 盒 ｛ 值：整数 ｝\n\
+                   实现 可算 为 盒 ｛\n\
+                   \x20\x20\x20\x20函数 求值（自身，倍率：整数）-》 整数 ｛ 返回 自身。值 × 倍率 ｝\n\
+                   ｝\n\
+                   函数 加和（甲：整数，乙：整数）-》 整数 ｛\n\
+                   \x20\x20\x20\x20返回 甲 ＋ 乙\n\
+                   ｝\n\
+                   流程 主（）-》 整数 ｛\n\
+                   \x20\x20\x20\x20返回 加和（10，20）\n\
+                   ｝\n";
+        let uri = "file:///sym.ling";
+        let syms = compute_document_symbols(src);
+        let arr = syms.as_array().expect("symbols array");
+        let names: Vec<&str> = arr.iter().filter_map(|s| s["name"].as_str()).collect();
+        assert!(names.contains(&"可算"), "应包含接口符号: {:?}", names);
+        assert!(names.contains(&"盒"), "应包含结构符号: {:?}", names);
+        assert!(names.contains(&"加和"), "应包含函数符号: {:?}", names);
+        assert!(names.contains(&"主"), "应包含流程符号: {:?}", names);
+
+        // 接口悬停与定义跳转
+        let tr_hover = compute_hover(src, 0, 4).expect("trait hover");
+        assert!(tr_hover["contents"]["value"].as_str().unwrap().contains("接口 `可算`"));
+        assert!(compute_definition(uri, src, 4, 4).is_some());
+
+        // 签名提示：在 `加和（10，20）` 的第 2 个参数处
+        let sig_src = "函数 加和（甲：整数，乙：整数）-》 整数 ｛ 返回 甲 ＋ 乙 ｝\n\
+                       流程 主（）-》 整数 ｛\n\
+                       \x20\x20\x20\x20返回 加和（10，\n\
+                       ｝\n";
+        let sig = compute_signature_help(sig_src, 2, 13).expect("signature help");
+        assert_eq!(sig["activeParameter"].as_u64(), Some(1));
+        assert!(sig["signatures"][0]["label"].as_str().unwrap().contains("加和"));
     }
 }
 

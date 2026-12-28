@@ -270,11 +270,39 @@ fn convert_line_style(line: &str, style: FmtStyle) -> (String, Option<&'static s
             continue;
         }
 
+        // 三字符组合符号（闭区间 ..= / 。。＝ / ……＝）
+        if i + 2 < chars.len() {
+            let next = chars[i + 1];
+            let next2 = chars[i + 2];
+            if ((ch == '.' && next == '.') || (ch == '。' && next == '。') || (ch == '…' && next == '…'))
+                && (next2 == '=' || next2 == '＝')
+            {
+                out.push_str("。。＝");
+                i += 3;
+                continue;
+            }
+        }
+
         // 双字符组合符号
         if i + 1 < chars.len() {
             let next = chars[i + 1];
             if (ch == '-' && (next == '>' || next == '》')) || (ch == '—' && next == '》') {
                 out.push_str("-》");
+                i += 2;
+                continue;
+            }
+            if (ch == '*' && next == '*') || (ch == '×' && next == '×') {
+                out.push_str("××");
+                i += 2;
+                continue;
+            }
+            if ch == '&' && next == '&' {
+                out.push_str("&&");
+                i += 2;
+                continue;
+            }
+            if ch == '＆' && next == '＆' {
+                out.push_str("＆＆");
                 i += 2;
                 continue;
             }
@@ -343,6 +371,9 @@ fn convert_line_style(line: &str, style: FmtStyle) -> (String, Option<&'static s
             '.' if !is_float_dot => '。',
             '<' => '《',
             '>' => '》',
+            '&' => '＆',
+            '^' => '＾',
+            '~' => '～',
             other => other,
         };
         out.push(mapped);
@@ -471,5 +502,14 @@ mod tests {
         let keep_out = format_source(keep_src, FmtStyle::Keep);
         assert!(keep_out.contains("{{a}} ok"), "{}", keep_out);
         assert!(keep_out.contains("\"\"\""), "{}", keep_out);
+    }
+
+    #[test]
+    fn test_fmt_v23_range_pow_and_bitwise() {
+        let src = "函数 测(a: 整数) -> 整数 {\n遍历 i 在 1..=5 {\n值 = (a ** 2) & 15 ｜ (~i ^ 1)\n}\n返回 a\n}\n";
+        let out = format_source(src, FmtStyle::Zh);
+        assert!(out.contains("1。。＝5"), "{}", out);
+        assert!(out.contains("a ×× 2"), "{}", out);
+        assert!(out.contains("＆ 15 ｜ （～i ＾ 1）"), "{}", out);
     }
 }

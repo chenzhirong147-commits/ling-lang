@@ -7,6 +7,7 @@ pub enum DepSpec {
     Path(String),
     Git { url: String, rev: Option<String> },
     Url(String),
+    Registry { registry: String, version: String },
 }
 
 impl DepSpec {
@@ -18,6 +19,10 @@ impl DepSpec {
             }
             DepSpec::Git { url, rev: None } => format!("{{ git = \"{}\" }}", url),
             DepSpec::Url(u) => format!("{{ url = \"{}\" }}", u),
+            DepSpec::Registry { registry, version } => format!(
+                "{{ registry = \"{}\", version = \"{}\" }}",
+                registry, version
+            ),
         }
     }
 
@@ -29,6 +34,8 @@ impl DepSpec {
             let mut git_v = None;
             let mut rev_v = None;
             let mut url_v = None;
+            let mut reg_v = None;
+            let mut ver_v = None;
             for part in inner.split(',') {
                 if let Some((k, v)) = part.split_once('=') {
                     let kk = k.trim().to_lowercase();
@@ -36,8 +43,10 @@ impl DepSpec {
                     match kk.as_str() {
                         "path" | "路径" => path_v = Some(vv),
                         "git" => git_v = Some(vv),
-                        "rev" | "branch" | "tag" | "版本" => rev_v = Some(vv),
+                        "rev" | "branch" | "tag" => rev_v = Some(vv),
                         "url" | "链接" => url_v = Some(vv),
+                        "registry" | "注册中心" => reg_v = Some(vv),
+                        "version" | "版本" => ver_v = Some(vv),
                         _ => {}
                     }
                 }
@@ -46,13 +55,56 @@ impl DepSpec {
                 return DepSpec::Path(p);
             }
             if let Some(g) = git_v {
-                return DepSpec::Git { url: g, rev: rev_v };
+                return DepSpec::Git {
+                    url: g,
+                    rev: rev_v.or(ver_v),
+                };
+            }
+            if let Some(r) = reg_v {
+                return DepSpec::Registry {
+                    registry: r,
+                    version: ver_v.unwrap_or_else(|| "latest".to_string()),
+                };
+            }
+            if let Some(v) = ver_v {
+                return DepSpec::Registry {
+                    registry: crate::registry::default_registry_url(),
+                    version: v,
+                };
             }
             if let Some(u) = url_v {
                 return DepSpec::Url(u);
             }
         }
         let cleaned = s.trim_matches('"').trim_matches('\'').to_string();
+        if let Some(rest) = cleaned.strip_prefix("registry:") {
+            if let Some((url, ver)) = rest.rsplit_once('#') {
+                if url.starts_with("http://") || url.starts_with("https://") {
+                    return DepSpec::Registry {
+                        registry: url.to_string(),
+                        version: ver.to_string(),
+                    };
+                }
+            }
+            return DepSpec::Registry {
+                registry: crate::registry::default_registry_url(),
+                version: if rest.is_empty() {
+                    "latest".to_string()
+                } else {
+                    rest.to_string()
+                },
+            };
+        }
+        if let Some(ver) = cleaned.strip_prefix('@') {
+            return DepSpec::Registry {
+                registry: crate::registry::default_registry_url(),
+                version: if ver.is_empty() {
+                    "latest".to_string()
+                } else {
+                    ver.to_string()
+                },
+            };
+        }
         if cleaned.ends_with(".git") || cleaned.starts_with("git@") {
             DepSpec::Git {
                 url: cleaned,
@@ -139,10 +191,10 @@ impl LingManifest {
                 }
                 let val = v.trim().trim_matches('"').trim_matches('\'').to_string();
                 match (section.as_str(), key_lower.as_str()) {
-                    ("project" | "", "name") => m.name = val,
-                    ("project" | "", "version") => m.version = val,
-                    ("project" | "", "entry") => m.entry = val,
-                    ("project" | "", "default_flow" | "flow") => {
+                    ("project" | "package" | "项目" | "包" | "", "name" | "名称") => m.name = val,
+                    ("project" | "package" | "项目" | "包" | "", "version" | "版本") => m.version = val,
+                    ("project" | "package" | "项目" | "包" | "", "entry" | "入口") => m.entry = val,
+                    ("project" | "package" | "项目" | "包" | "", "default_flow" | "flow" | "默认流程") => {
                         if !val.is_empty() {
                             m.default_flow = Some(val);
                         }

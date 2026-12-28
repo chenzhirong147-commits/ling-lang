@@ -31,6 +31,18 @@ jobs:
           cargo run -p ling-cli -- test examples/11_v05并发RAG与MCP全特性.ling
           cargo run -p ling-cli -- test examples/12_智能计算器.ling
           cargo run -p ling-cli -- test examples/18_v07方法泛型代数枚举与并发.ling
+          cargo run -p ling-cli -- test examples/20_v23接口可见性位运算与新标准库.ling
+          cargo run -p ling-cli -- test examples/21_Web路由模板与容错治理实战.ling
+          cargo run -p ling-cli -- test examples/22_并发选择与超时通道.ling
+          cargo run -p ling-cli -- test stdlib/加密编码库.ling
+          cargo run -p ling-cli -- test stdlib/时间库.ling
+          cargo run -p ling-cli -- test stdlib/路径文件库.ling
+          cargo run -p ling-cli -- test stdlib/配置解析库.ling
+          cargo run -p ling-cli -- test stdlib/日志库.ling
+          cargo run -p ling-cli -- test stdlib/路由框架库.ling
+          cargo run -p ling-cli -- test stdlib/模板渲染库.ling
+          cargo run -p ling-cli -- test stdlib/容错限流库.ling
+          cargo run -p ling-cli -- test stdlib/包注册中心库.ling
           cargo run -p ling-cli -- test examples/04_回归测试示例.ling --mock
           cargo run -p ling-cli -- test bootstrap/灵语词法器.ling
           cargo run -p ling-cli -- test bootstrap/灵语类型检查器.ling

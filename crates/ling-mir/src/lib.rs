@@ -262,6 +262,9 @@ pub fn lower(program: &Program, sema: &SemaInfo) -> MirModule {
         .collect();
     let mut extra_funcs: Vec<MirFunc> = Vec::new();
     let mut par_counter: usize = 0;
+    let mut emitted_methods: std::collections::HashSet<(String, String)> =
+        std::collections::HashSet::new();
+    let mut deferred_trait_defaults: Vec<(String, TraitMethodDecl)> = Vec::new();
 
     for decl in &program.decls {
         match decl {
@@ -475,9 +478,10 @@ pub fn lower(program: &Program, sema: &SemaInfo) -> MirModule {
             }
             TopDecl::Trait(_) => {}
             TopDecl::Impl(im) => {
-                let mut lowered_names = std::collections::HashSet::new();
                 for m in &im.methods {
-                    lowered_names.insert(m.name.clone());
+                    if !emitted_methods.insert((im.target.clone(), m.name.clone())) {
+                        continue;
+                    }
                     let mangled = format!("__方法_{}_{}", im.target, m.name);
                     let mut builder = FuncBuilder::new(
                         mangled,
@@ -491,31 +495,12 @@ pub fn lower(program: &Program, sema: &SemaInfo) -> MirModule {
                     builder.lower_stmts(&m.body);
                     module.functions.push(builder.finish());
                 }
-                // 同步生成接口自带默认方法（若实现块未覆盖）
+                // 延迟生成接口自带默认方法，确保跨 Impl 块的固有实现/显式覆盖始终优先且绝不重复定义
                 if let Some(ref tr_name) = im.trait_name {
                     if let Some(tr_decl) = sema.traits.get(tr_name) {
                         for tm in &tr_decl.methods {
-                            if !lowered_names.contains(&tm.name) {
-                                if let Some(ref def_body) = tm.default_body {
-                                    let mangled = format!("__方法_{}_{}", im.target, tm.name);
-                                    let mut params = tm.params.clone();
-                                    if let Some(first) = params.first_mut() {
-                                        if first.name == "自身" {
-                                            first.ty = TypeExpr::Named(im.target.clone());
-                                        }
-                                    }
-                                    let mut builder = FuncBuilder::new(
-                                        mangled,
-                                        params.iter().map(|p| p.name.clone()).collect(),
-                                        sema,
-                                        &mut extra_funcs,
-                                        &mut par_counter,
-                                    );
-                                    builder.record_param_types(&params);
-                                    builder.init_top_consts(&top_consts);
-                                    builder.lower_stmts(def_body);
-                                    module.functions.push(builder.finish());
-                                }
+                            if tm.default_body.is_some() {
+                                deferred_trait_defaults.push((im.target.clone(), tm.clone()));
                             }
                         }
                     }
@@ -576,6 +561,32 @@ pub fn lower(program: &Program, sema: &SemaInfo) -> MirModule {
                     func_name,
                 });
             }
+        }
+    }
+
+    for (target, tm) in deferred_trait_defaults {
+        if !emitted_methods.insert((target.clone(), tm.name.clone())) {
+            continue;
+        }
+        if let Some(ref def_body) = tm.default_body {
+            let mangled = format!("__方法_{}_{}", target, tm.name);
+            let mut params = tm.params.clone();
+            if let Some(first) = params.first_mut() {
+                if first.name == "自身" {
+                    first.ty = TypeExpr::Named(target.clone());
+                }
+            }
+            let mut builder = FuncBuilder::new(
+                mangled,
+                params.iter().map(|p| p.name.clone()).collect(),
+                sema,
+                &mut extra_funcs,
+                &mut par_counter,
+            );
+            builder.record_param_types(&params);
+            builder.init_top_consts(&top_consts);
+            builder.lower_stmts(def_body);
+            module.functions.push(builder.finish());
         }
     }
 
@@ -919,6 +930,9 @@ impl<'a> FuncBuilder<'a> {
                 }
                 Stmt::Match { target, arms, .. } => {
                     let tgt_reg = self.lower_expr(target);
+                    if arms.is_empty() {
+                        continue;
+                    }
                     let merge_bb = self.new_block();
                     let mut any_falls = false;
 
@@ -966,30 +980,45 @@ impl<'a> FuncBuilder<'a> {
                                     }
                                 }
                             } else {
-                                // 或模式 `pat1 、 pat2 、 ...`：任一命中即跳入 guard/arm_bb
+                                // 或模式 `pat1 、 pat2 、 ...`：各备选分支将同名 ADT 绑定汇聚至同一寄存器供守卫与分支体使用
                                 let guard_bb = if arm.guard.is_some() {
                                     self.new_block()
                                 } else {
                                     arm_bb
                                 };
+                                let mut shared_bindings: HashMap<String, Reg> = HashMap::new();
                                 for (pidx, p) in all_pats.iter().enumerate() {
                                     let alt_fail_bb = if pidx + 1 == all_pats.len() {
                                         next_bb
                                     } else {
                                         self.new_block()
                                     };
-                                    let mut dummy_bindings = Vec::new();
+                                    let mut alt_bindings = Vec::new();
                                     self.lower_match_pattern(
                                         tgt_reg,
                                         p,
                                         false,
                                         alt_fail_bb,
-                                        &mut dummy_bindings,
+                                        &mut alt_bindings,
                                     );
+                                    for (bname, breg) in alt_bindings {
+                                        let shared = *shared_bindings
+                                            .entry(bname)
+                                            .or_insert_with(|| self.alloc_reg());
+                                        self.emit(MirInst::Copy {
+                                            dst: shared,
+                                            src: breg,
+                                        });
+                                    }
                                     self.terminate(Terminator::Jump { target: guard_bb });
                                     if pidx + 1 < all_pats.len() {
                                         self.switch_to(alt_fail_bb);
                                     }
+                                }
+                                let mut saved_vars = Vec::new();
+                                for (bname, sreg) in shared_bindings {
+                                    let prev = self.vars.insert(bname.clone(), sreg);
+                                    saved_vars.push((bname, prev));
                                 }
                                 if let Some(ref g) = arm.guard {
                                     self.switch_to(guard_bb);
@@ -1002,6 +1031,13 @@ impl<'a> FuncBuilder<'a> {
                                 }
                                 self.switch_to(arm_bb);
                                 self.lower_stmts(&arm.body);
+                                for (bname, prev) in saved_vars {
+                                    if let Some(old_r) = prev {
+                                        self.vars.insert(bname, old_r);
+                                    } else {
+                                        self.vars.remove(&bname);
+                                    }
+                                }
                             }
 
                             if !self.terminated {
@@ -1962,7 +1998,7 @@ impl<'a> FuncBuilder<'a> {
             let expr_str = after_open[..end_rel].trim();
             // 解析 `变量` 或 `变量.字段` / `变量。字段`
             let segments: Vec<&str> = expr_str
-                .split(|c| c == '.' || c == '。')
+                .split(['.', '。'])
                 .map(|s| s.trim())
                 .filter(|s| !s.is_empty())
                 .collect();

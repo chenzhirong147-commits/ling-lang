@@ -124,8 +124,18 @@ impl LingLock {
     }
 }
 
-/// 添加纯 .ling 依赖包：`ling add <包名> <路径|Git仓库|URL> [--rev <分支/标签>]`
+/// 添加纯 .ling 依赖包：`ling add <包名> <路径|Git仓库|URL|registry:版本> [--rev <分支/标签>] [--registry <地址>]`
 pub fn cmd_add(project_dir: &Path, name: &str, source_arg: &str, rev: Option<&str>) -> Result<(), String> {
+    cmd_add_with_registry(project_dir, name, source_arg, rev, None)
+}
+
+pub fn cmd_add_with_registry(
+    project_dir: &Path,
+    name: &str,
+    source_arg: &str,
+    rev: Option<&str>,
+    registry_override: Option<&str>,
+) -> Result<(), String> {
     validate_pkg_name(name)?;
     let manifest_path = project_dir.join("ling.toml");
     let mut manifest = LingManifest::load_from_path(&manifest_path).unwrap_or_else(|| {
@@ -137,6 +147,21 @@ pub fn cmd_add(project_dir: &Path, name: &str, source_arg: &str, rev: Option<&st
     });
 
     let mut spec = DepSpec::parse_value(source_arg);
+    if let Some(reg_url) = registry_override {
+        spec = match spec {
+            DepSpec::Registry { version, .. } => DepSpec::Registry {
+                registry: reg_url.to_string(),
+                version,
+            },
+            _ => DepSpec::Registry {
+                registry: reg_url.to_string(),
+                version: source_arg
+                    .trim_start_matches("registry:")
+                    .trim_start_matches('@')
+                    .to_string(),
+            },
+        };
+    }
     if let (DepSpec::Git { rev: r, .. }, Some(explicit_rev)) = (&mut spec, rev) {
         *r = Some(explicit_rev.to_string());
     }
@@ -360,6 +385,10 @@ fn install_one(project_dir: &Path, name: &str, spec: &DepSpec) -> Result<LockedP
             } else {
                 Ok(format!("url:{}", url))
             }
+        }
+        DepSpec::Registry { registry, version } => {
+            crate::registry::download_registry_package(registry, name, version, &staging_dir)
+                .map(|(resolved_ver, _)| format!("registry:{}#{}", registry, resolved_ver))
         }
     };
 

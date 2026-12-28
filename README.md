@@ -1,15 +1,21 @@
-# 灵语（Ling）v2.2
+# 灵语（Ling）v2.3
 
-> **专为中文开发者设计的纯中文强类型原生 AI 与通用编程语言（已完成 v2.2 全面脱壳自举与跨平台加固：默认全栈自举主路径 + 0%-Rust Stage-7 v5 原生编译器与多模块二进制 + 三阶段逐字节不动点原生驱动 + 0%-Rust 纯灵语全功能 WASM 游乐场 + Linux ELF64 / ARM64 Mach-O & ELF64 / WebAssembly 1.0 多后端 + 15 个跨平台纯 `.ling` 标准库！）**  
-> 彻底纯中文语法（39 个精简中文关键字 + 109 个纯中文内置原语 + 15 个纯 `.ling` 自举标准库 + 零键盘切换）+ 结构体/枚举方法（`实现` + `自身`）+ 泛型与代数枚举解构匹配 + 原生多线程任务/`并行 遍历`/安全通道 + 精确根栈 Mark-Sweep & Arena GC + 跨函数异常栈展开 + 原生 AI `任务` + 包管理器 + 真步进 DAP / 标准 JSON LSP + 跨平台 Win64 PE32+ / Linux ELF64 / macOS & Linux ARM64 / WebAssembly 1.0 原生后端。
+> **专为中文开发者设计的纯中文强类型原生 AI 与通用编程语言（已完成 v2.3 全语言核心跃升、全栈自举对齐、增量编译缓存、包注册中心与 24 大跨平台标准库：接口 Trait + 可见性修饰 + 函数类型 + 匹配或模式与守卫 + 并发多路 `选择` 与 `限时接收` + 闭区间/幂/位运算/字节集 + 默认全栈 0%-Rust 自举编译器/LSP/DAP/多后端！）**  
+> 彻底纯中文语法（39 个精简中文关键字 + 125 个纯中文内置原语 + 24 个纯 `.ling` 自举标准库 + 零键盘切换）+ `接口`（Trait 与默认方法）+ `公开`/`私有` 模块与方法可见性 + 结构体/枚举方法（`实现` + `自身`）+ 泛型接口约束与代数枚举解构/守卫匹配 + 一等函数类型与闭包 + 原生多线程任务/`并行 遍历`/安全通道/多路复用 `选择` 与 `限时接收` + 精确根栈 Mark-Sweep & Arena GC + 跨函数异常栈展开 + 原生 AI `任务` + 增量编译缓存（`.ling_cache`）+ 私有/公共包注册中心（`ling registry serve` / `ling publish` / `ling search`）+ 真步进 DAP / 完整 IDE LSP（含 `documentSymbol` 层级大纲与 `signatureHelp` 实时签名提示）+ 跨平台 Win64 PE32+ / Linux ELF64 / macOS & Linux ARM64 / WebAssembly 1.0 原生后端。
 >
 > 📖 **完整学习文档**：[《灵语语法手册与学习指南》](docs/语法手册.md) · [0%-Rust 纯灵语全功能 WASM 在线编译器 Playground](playground/index.html)
 
-## 核心自举里程碑（v2.2.0）
+## 核心里程碑（v2.3.0）
+
+### 0. v2.3 语言核心跃升与全栈自举 100% 对齐
+- **接口（Trait）与泛型约束**：支持 `接口 可评分 ｛ 函数 取分数（自身）-》 整数 ... ｝`（含默认方法继承）、`实现 接口 为 结构` 与泛型接口约束 `《项：可评分》`（编译期 E2040/E2041/E2042 精确校验）。
+- **模块可见性与函数类型**：支持 `公开` / `私有` 顶层声明可见性控制（跨模块私有访问触发 E2045），以及一等函数类型 `函数（整数）-》 整数` 与带参数/返回类型标注的代码块闭包。
+- **模式匹配、并发多路选择与表达式增强**：支持匹配或模式（`1 、 2`）、匹配守卫（`若 条件`）、并发多路复用 `选择 ｛ 接收（通道）作为 变量 -》 ... / 超时（毫秒）-》 ... / 已关闭 -》 ... / 默认 -》 ... ｝` 与 `限时接收`/`选择通道` 原语、闭区间（`1。。＝5`）、幂运算（`××`）、全套按位运算符（`＆`/`｜`/`＾`/`～`）及 14 个位运算与字节集原语（总内置原语达 **125 个**）。
+- **Rust + 自举双栈完全对齐**：词法器、AST 解析器、类型检查器、解释器、字节码虚拟机、MIR、Stage-7 原生编译器、格式化器、文档生成器、LSP/DAP 与 VS Code 语法插件全栈同步支持 v2.3。
 
 ### 1. 默认全栈自举主路径与全仓工具链（`bootstrap/`，26 个纯 `.ling` 模块）
 - **默认自举优先**：`ling check|fmt|doc|gen|dump-ast|dump-ir|init|add|install|remove|pkg|eval|bench|lsp|dap|repl|serve|build` 均**默认直连纯 `.ling` 自举引擎**（`--selfhost` 连同 `run`/`test` 切至纯 `.ling` 解释器，`--rust` / `LING_SELFHOST=0` 可按需回退 Rust）。
-- **VS Code 插件默认自举**（[editors/vscode-ling](editors/vscode-ling/package.json) v2.2.0）：`ling.useSelfhostLsp` 与 `ling.useSelfhostDap` 默认启用跨平台（Win32 / POSIX libc）纯 `.ling` 语言服务器与真步进调试器。
+- **VS Code 插件默认自举**（[editors/vscode-ling](editors/vscode-ling/package.json) v2.3.0）：`ling.useSelfhostLsp` 与 `ling.useSelfhostDap` 默认启用跨平台（Win32 / POSIX libc）纯 `.ling` 语言服务器与真步进调试器。
 - **纯 `.ling` 构建打包器**（[灵语构建打包器.ling](bootstrap/灵语构建打包器.ling)）：内置 RFC4648 Base64 编码器、WASM 离线 JS Bundle 打包器与发行清单生成器，取代 PowerShell 打包脚本。
 
 ### 2. Stage-7 v5 0%-Rust 全语言原生运行时 + 多模块独立二进制
@@ -28,8 +34,10 @@
 - **Linux x86-64 ELF64 v2**（[灵语ELF后端.ling](bootstrap/灵语ELF后端.ling)）：零 glibc `sys_mmap` 堆 + 哈希映射 + ADT 解构 + Mark-Sweep 复用 GC + `sys_sched_yield`/`sys_clone` 并发通道。
 - **ARM64 (AArch64) 原生后端**（[灵语ARM64后端.ling](bootstrap/灵语ARM64后端.ling)）：100% 纯 `.ling` ARMv8-A 机器码编码器，直出合法 **macOS Apple Silicon Mach-O 64** 与 **Linux AArch64 ELF64** 原生二进制。
 
-### 6. 15 个跨平台纯 `.ling` 标准库（`stdlib/`）
-- 包含：`数学库`、`集合库`、`文本库`、`正则库`（PikeVM 线性时间防灾难回溯）、`结构解析`（递归 JSON 编解码 + 5 阶段 SAP）、`系统库`（Windows/Linux/macOS 跨平台 FFI）、`网络库`（WinSock2/WinHTTP + Linux/macOS POSIX/libcurl FFI）、`窗口库`、`纯灵语窗口库`（Win32 + Linux GTK3/macOS AppKit FFI）、`数据表`、`关系数据库`、`知识库`、`模型协议`、`人工智能库`、`自进化引擎`。
+### 6. 24 个跨平台纯 `.ling` 标准库（`stdlib/`）
+- **核心与数据**：`数学库`、`集合库`、`文本库`、`正则库`（PikeVM 线性时间防灾难回溯）、`结构解析`（递归 JSON 编解码 + 5 阶段 SAP）、`数据表`、`关系数据库`。
+- **工程、Web、高可用与包生态（v2.3 新增 9 大模块）**：`加密编码库`（纯 `.ling` SHA-256 / HMAC-SHA256 / HS256 JWT / CRC32 / Base64 & Base64URL / Hex / URL 编解码）、`时间库`（公历精确日历/ISO-8601/时区换算/日期加减）、`路径文件库`（跨平台路径规范化/Glob 通配/递归遍历）、`配置解析库`（RFC-4180 CSV / `.env` / INI / CLI 命令行参数解析）、`日志库`（基于 v2.3 `接口` 的分级结构化文本 & NDJSON 日志器）、`路由框架库`（纯 `.ling` HTTP/1.1 报文解析、参数/通配路由、洋葱中间件、CORS/Bearer 鉴权与 405 检测）、`模板渲染库`（变量插值、管道过滤器、嵌套条件/循环、HTML 防 XSS 转义与 AI 提示词渲染）、`容错限流库`（令牌桶限流、三态熔断器、指数退避重试与 LRU+TTL 记忆缓存）、`包注册中心库`（纯 `.ling` REST 包发布/搜索/下载/SHA-256 校验与版本撤回引擎）。
+- **系统、网络、GUI 与 AI**：`系统库`（Windows/Linux/macOS 跨平台 FFI）、`网络库`（WinSock2/WinHTTP + Linux/macOS POSIX/libcurl FFI）、`窗口库`、`纯灵语窗口库`（Win32 + Linux GTK3/macOS AppKit FFI）、`知识库`、`模型协议`、`人工智能库`、`自进化引擎`。
 
 ## 快速开始
 

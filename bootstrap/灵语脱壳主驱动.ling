@@ -2523,10 +2523,10 @@
     写八（态，33，0）
 
     编译顶层程序（态）
-    原生印数（“[ling-native v2.0] src_bytes=%lld funcs=%lld code_bytes=%lld\n”，源长，读八（态，9），读八（态，6））
+    原生印数（“[ling-native v2.3] src_bytes=%lld funcs=%lld code_bytes=%lld\n”，源长，读八（态，9），读八（态，6））
     写字节 ＝ 写出PE文件（态，出路）
     若 写字节 》 0 ｛
-        原生印串（“[OK] Standalone PE32+ emitted by 0%-Rust ling-native v2.0 driver!”）
+        原生印串（“[OK] Standalone PE32+ emitted by 0%-Rust ling-native v2.3 driver!”）
     ｝
     返回 写字节
 ｝
@@ -2657,7 +2657,7 @@
     长4 ＝ 取第N参数（令串，4，参4）
 
     若 长1 ＝＝ 0 、、 串等字（参1，“version”）＝＝ 1 、、 串等字（参1，“-V”）＝＝ 1 、、 串等字（参1，“--version”）＝＝ 1 ｛
-        原生印串（“ling-native 2.0.0 (0%-Rust Multi-Module Fixed-Point Driver: build / run / test / bench / check / fmt / doc / gen / pkg / init / dump-ir / version)”）
+        原生印串（“ling-native 2.3.0 (0%-Rust Multi-Module Fixed-Point Driver: build / run / test / bench / check / fmt / doc / gen / pkg / init / dump-ir / version)”）
         原生退出（0）
         返回 0
     ｝
@@ -2698,7 +2698,7 @@
             原生退出（1）
             返回 1
         ｝
-        原生印串（“// Auto-generated TypeScript SDK by 0%-Rust ling-native 2.0.0”）
+        原生印串（“// Auto-generated TypeScript SDK by 0%-Rust ling-native 2.3.0”）
         原生印串（“export class LingNativeClient {”）
         原生生成文档（源缓g，读八（长槽g，0））
         原生印串（“}”）

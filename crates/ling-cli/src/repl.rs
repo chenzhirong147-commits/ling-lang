@@ -305,6 +305,8 @@ fn validate_only(source: &str) -> Result<(), String> {
     Ok(())
 }
 
+static REPL_JIT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn compile_and_run_repl(source: &str, config: &RuntimeConfig) -> Result<LingVal, String> {
     let ast = parse(source).map_err(|diags| {
         diags
@@ -321,6 +323,7 @@ fn compile_and_run_repl(source: &str, config: &RuntimeConfig) -> Result<LingVal,
             .join("\n")
     })?;
     let mir = lower(&ast, &sema);
+    let _jit_guard = REPL_JIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let compiled = CompiledProgram::compile(&mir)?;
     init_runtime(mir, config.clone());
     let h = compiled.call_native("__repl_main", &[])?;
@@ -784,5 +787,177 @@ mod tests {
              流程 主（）-》 整数 ｛ 返回 套用（1，转字） ｝",
         );
         assert!(!codes.is_empty(), "expected function type mismatch error");
+    }
+
+    #[test]
+    fn test_p1_bugfix_regressions() {
+        // 1. 词法器严格拦截畸形转义与非法进制/科学计数法
+        assert!(ling_lexer::tokenize("“\\x4G”").is_err());
+        assert!(ling_lexer::tokenize("“\\u{D800}”").is_err());
+        assert!(ling_lexer::tokenize("“\\u{110000}”").is_err());
+        assert!(ling_lexer::tokenize("“\\u{4e2d”\n函数 甲（）｛ 返回 1 ｝").is_err());
+        assert!(ling_lexer::tokenize("0b102").is_err());
+        assert!(ling_lexer::tokenize("0x1g").is_err());
+        assert!(ling_lexer::tokenize("1e2e3").is_err());
+
+        let mut s = ReplSession::new(RuntimeConfig::default());
+
+        // 2. 匹配守卫 `若 ... -》` 不再被管道运算符吞掉
+        s.eval_input(
+            "函数 测守卫箭头（甲：整数）-》 整数 ｛\n\
+             匹配 甲 ｛\n\
+                 1 若 甲 》 0 -》 返回 11\n\
+                 默认 -》 返回 22\n\
+             ｝\n\
+             ｝",
+        )
+        .unwrap();
+        assert_eq!(s.eval_input("测守卫箭头（1）").unwrap(), Some(LingVal::Int(11)));
+
+        // 3. 单表达式 Lambda 返回结构体字面量与映射字面量不再被误判为块体 Lambda
+        s.eval_input("结构 坐标 ｛ 横：整数，纵：整数 ｝").unwrap();
+        s.eval_input("造 ＝ 函数（甲）-》 坐标 ｛ 横：甲，纵：甲 ＋ 1 ｝").unwrap();
+        assert_eq!(s.eval_input("造（5）。纵").unwrap(), Some(LingVal::Int(6)));
+        s.eval_input("造图 ＝ 函数（甲）-》 映射 ｛ “值”：甲 ｝").unwrap();
+        assert_eq!(s.eval_input("造图（9）【“值”】").unwrap(), Some(LingVal::Int(9)));
+
+        // 4. 或模式 ADT 绑定真正汇聚至分支体与守卫（不再静默返回 Null）
+        s.eval_input("类型 图元 ＝ 圆（整数）、方（整数）").unwrap();
+        s.eval_input(
+            "函数 取图值（图：图元）-》 整数 ｛\n\
+             匹配 图 ｛\n\
+                 圆（值） 、 方（值） 若 值 》 10：返回 值 × 2\n\
+                 圆（值） 、 方（值）：返回 值\n\
+             ｝\n\
+             ｝",
+        )
+        .unwrap();
+        assert_eq!(
+            s.eval_input("取图值（圆（21）） ＋ 取图值（方（5））").unwrap(),
+            Some(LingVal::Int(47))
+        );
+
+        // 5. 固有 `实现` 覆盖 `接口` 默认方法不再重复定义函数，且接口多态支持常量与字段赋值
+        s.eval_input(
+            "接口 可标 ｛\n\
+             函数 名（自身）-》 文本\n\
+             函数 标（自身）-》 文本 ｛ 返回 “默:” ＋ 自身。名（） ｝\n\
+             ｝",
+        )
+        .unwrap();
+        s.eval_input("结构 鸟 ｛ 称：文本 ｝").unwrap();
+        s.eval_input("实现 鸟 ｛ 函数 标（自身）-》 文本 ｛ 返回 “自:” ＋ 自身。称 ｝ ｝")
+            .unwrap();
+        s.eval_input("实现 可标 为 鸟 ｛ 函数 名（自身）-》 文本 ｛ 返回 自身。称 ｝ ｝")
+            .unwrap();
+        s.eval_input("结构 笼子 ｛ 宠：可标 ｝").unwrap();
+        s.eval_input("常量 默认鸟：可标 ＝ 鸟 ｛ 称：“雀” ｝").unwrap();
+        s.eval_input(
+            "函数 测多态（）-》 文本 ｛\n\
+             器 ＝ 笼子 ｛ 宠：默认鸟 ｝\n\
+             器。宠 ＝ 鸟 ｛ 称：“燕” ｝\n\
+             返回 器。宠。标（）\n\
+             ｝",
+        )
+        .unwrap();
+        assert_eq!(s.eval_input("测多态（）").unwrap(), Some(LingVal::str("自:燕")));
+
+        // 6. 幂优先级 `-2 ** 2 == -4`、整数负幂声音一致、移位与 64 位字节下标边界安全
+        assert_eq!(s.eval_input("-2 ** 2").unwrap(), Some(LingVal::Int(-4)));
+        assert_eq!(s.eval_input("（-2） ** 2").unwrap(), Some(LingVal::Int(4)));
+        assert_eq!(s.eval_input("2.0 ** -1").unwrap(), Some(LingVal::Float(0.5)));
+        assert_eq!(s.eval_input("（2 ** -1） ＆ 1").unwrap(), Some(LingVal::Int(0)));
+        assert_eq!(s.eval_input("左移（1，64）").unwrap(), Some(LingVal::Int(0)));
+        assert_eq!(s.eval_input("左移（8，-1）").unwrap(), Some(LingVal::Int(0)));
+        assert_eq!(s.eval_input("右移（-8，64）").unwrap(), Some(LingVal::Int(-1)));
+        s.eval_input(
+            "函数 测字节边界（）-》 文本 ｛\n\
+             甲 ＝ 文本转字节（“ABCD”）\n\
+             越读 ＝ 读字节（甲，4294967296）\n\
+             越写 ＝ 写字节（甲，4294967296，90）\n\
+             尾切 ＝ 字节转文本（字节切片（甲，-2））\n\
+             返回 转文本（越读） ＋ “:” ＋ 转文本（越写） ＋ “:” ＋ 尾切 ＋ “:” ＋ 字节转文本（甲）\n\
+             ｝",
+        )
+        .unwrap();
+        assert_eq!(
+            s.eval_input("测字节边界（）").unwrap(),
+            Some(LingVal::str("-1:假:CD:ABCD"))
+        );
+
+        // 7. 静态检查补全回归：守卫默认不算穷尽、泛型字段赋值/边界、接口参数类型、跨模块私有工具/结构/模块内私有常量
+        let check_codes = |src: &str| -> Vec<String> {
+            let prog = ling_parser::parse(src).expect("should parse");
+            match ling_sema::check(&prog) {
+                Ok(_) => Vec::new(),
+                Err(diags) => diags.into_iter().map(|d| d.code.to_string()).collect(),
+            }
+        };
+        let c1 = check_codes(
+            "类型 色 ＝ 红 、 蓝\n\
+             函数 测（甲：色）-》 整数 ｛ 匹配 甲 ｛ 默认 若 假：返回 1 ｝\n 返回 0 ｝",
+        );
+        assert!(c1.iter().any(|c| c == "E2029"), "guarded default must not be exhaustive: {:?}", c1);
+
+        let c2 = check_codes(
+            "结构 盒《型》 ｛ 值：型 ｝\n\
+             函数 测（）-》 整数 ｛ 器 ＝ 盒 ｛ 值：10 ｝\n 器。无域 ＝ 1\n 器。值 ＝ “错”\n 返回 0 ｝",
+        );
+        assert!(c2.iter().any(|c| c == "E2020") && c2.iter().any(|c| c == "E2022"), "got: {:?}", c2);
+
+        let c3 = check_codes(
+            "接口 可印 ｛ 函数 印（自身）-》 文本 ｝\n\
+             结构 容《型：可印》 ｛ 项：型 ｝\n\
+             函数 测（甲：容《整数》）-》 整数 ｛ 返回 0 ｝",
+        );
+        assert!(c3.iter().any(|c| c == "E2042"), "primitive must fail trait bound: {:?}", c3);
+
+        let c4 = check_codes(
+            "接口 加器 ｛ 函数 加（自身，步：整数）-》 整数 ｝\n\
+             结构 器 ｛ 值：整数 ｝\n\
+             实现 加器 为 器 ｛ 函数 加（自身，步：文本）-》 整数 ｛ 返回 长度（步） ｝ ｝",
+        );
+        assert!(c4.iter().any(|c| c == "E2041"), "trait impl param mismatch: {:?}", c4);
+
+        // 跨文件：同模块私有常量互相访问合法，跨模块访问私有结构/工具被 E2045 拦截
+        let tmp_dir = std::env::temp_dir().join(format!("ling_p1_bugfix_vis_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let mod_f = tmp_dir.join("内库.ling");
+        let ok_f = tmp_dir.join("合.ling");
+        let bad_f = tmp_dir.join("越.ling");
+        std::fs::write(
+            &mod_f,
+            "私有 常量 密数 ＝ 40\n\
+             公开 常量 明数 ＝ 密数 ＋ 2\n\
+             私有 结构 密结 ｛ 值：整数 ｝\n\
+             私有 工具 密具（）来自 “noop”\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &ok_f,
+            "引入 “内库.ling” 作为 内库\n\
+             流程 主（）-》 整数 ｛ 返回 内库。明数 ｝\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &bad_f,
+            "引入 “内库.ling” 作为 内库\n\
+             流程 主（甲：内库。密结）-》 文本 ｛ 返回 内库。密具（） ｝\n",
+        )
+        .unwrap();
+        let ok_p = ling_parser::parse_str_with_imports(&std::fs::read_to_string(&ok_f).unwrap(), &ok_f).unwrap();
+        assert!(ling_sema::check(&ok_p).is_ok(), "intra-module private const should pass");
+        let bad_p = ling_parser::parse_str_with_imports(&std::fs::read_to_string(&bad_f).unwrap(), &bad_f).unwrap();
+        let bad_codes: Vec<String> = ling_sema::check(&bad_p)
+            .unwrap_err()
+            .into_iter()
+            .map(|d| d.code.to_string())
+            .collect();
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        assert!(
+            bad_codes.iter().filter(|c| c.as_str() == "E2045").count() >= 2,
+            "expected E2045 for both private struct type & private tool call, got: {:?}",
+            bad_codes
+        );
     }
 }

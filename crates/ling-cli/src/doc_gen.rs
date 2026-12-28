@@ -58,14 +58,14 @@ pub fn generate_docs(input_path: &Path, html_mode: bool) -> Result<String, Strin
 
         for decl in &prog.decls {
             match decl {
-                TopDecl::Const(c) => consts.push(c),
-                TopDecl::TypeAlias(t) => types.push(t),
-                TopDecl::Trait(tr) => traits.push(tr),
-                TopDecl::Struct(s) => structs.push(s),
+                TopDecl::Const(c) if !c.is_private => consts.push(c),
+                TopDecl::TypeAlias(t) if !t.is_private => types.push(t),
+                TopDecl::Trait(tr) if !tr.is_private => traits.push(tr),
+                TopDecl::Struct(s) if !s.is_private => structs.push(s),
                 TopDecl::Impl(im) => impls.push(im),
-                TopDecl::Task(t) => tasks.push(t),
-                TopDecl::Tool(t) => tools.push(t),
-                TopDecl::Flow(f) => flows.push(f),
+                TopDecl::Task(t) if !t.is_private => tasks.push(t),
+                TopDecl::Tool(t) if !t.is_private => tools.push(t),
+                TopDecl::Flow(f) if !f.is_private => flows.push(f),
                 _ => {}
             }
         }
@@ -148,16 +148,20 @@ pub fn generate_docs(input_path: &Path, html_mode: bool) -> Result<String, Strin
         }
 
         if !impls.is_empty() {
-            md.push_str("### 绑定方法（`实现`）\n\n");
+            let mut rendered_impls = String::new();
             for im in impls {
+                let pub_methods: Vec<_> = im.methods.iter().filter(|m| !m.is_private).collect();
+                if pub_methods.is_empty() {
+                    continue;
+                }
                 let tp = fmt_type_params(&im.type_params);
                 if let Some(ref tr_name) = im.trait_name {
-                    md.push_str(&format!("#### `实现 {} 为 {}{}`\n\n", tr_name, im.target, tp));
+                    rendered_impls.push_str(&format!("#### `实现 {} 为 {}{}`\n\n", tr_name, im.target, tp));
                 } else {
-                    md.push_str(&format!("#### `实现 {}{}`\n\n", im.target, tp));
+                    rendered_impls.push_str(&format!("#### `实现 {}{}`\n\n", im.target, tp));
                 }
-                for m in &im.methods {
-                    md.push_str(&format!(
+                for m in pub_methods {
+                    rendered_impls.push_str(&format!(
                         "- `函数 {}{}（{}）-》 {}`\n",
                         m.name,
                         fmt_type_params(&m.type_params),
@@ -165,10 +169,14 @@ pub fn generate_docs(input_path: &Path, html_mode: bool) -> Result<String, Strin
                         fmt_type(&m.ret_ty)
                     ));
                     if let Some(ref doc) = m.doc {
-                        md.push_str(&format!("  - {}\n", doc.replace('\n', " ")));
+                        rendered_impls.push_str(&format!("  - {}\n", doc.replace('\n', " ")));
                     }
                 }
-                md.push('\n');
+                rendered_impls.push('\n');
+            }
+            if !rendered_impls.is_empty() {
+                md.push_str("### 绑定方法（`实现`）\n\n");
+                md.push_str(&rendered_impls);
             }
         }
 
@@ -445,4 +453,55 @@ fn wrap_markdown_as_html(title: &str, md: &str) -> String {
 </html>
 "#
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_doc_gen_filters_private_decls_and_documents_traits() {
+        let tmp_dir = std::env::temp_dir().join("ling_doc_gen_vis_test");
+        let _ = fs::create_dir_all(&tmp_dir);
+        let file = tmp_dir.join("示例模块.ling");
+        let src = r#"
+### 公开接口说明
+接口 可展示 ｛
+    函数 名称（自身）-》 文本
+    函数 标题（自身）-》 文本 ｛ 返回 自身。名称（） ｝
+｝
+私有 接口 内部接口 ｛
+    函数 隐秘（自身）-》 整数
+｝
+结构 卡片 ｛ 值：整数 ｝
+私有 结构 内部态 ｛ 密：整数 ｝
+实现 可展示 为 卡片 ｛
+    函数 名称（自身）-》 文本 ｛ 返回 “卡” ｝
+｝
+实现 卡片 ｛
+    私有 函数 内部算（自身）-》 整数 ｛ 返回 自身。值 ｝
+    公开 函数 公开算（自身）-》 整数 ｛ 返回 自身。值 ＋ 1 ｝
+｝
+私有 常量 秘钥 ＝ 99
+公开 常量 版本 ＝ 23
+私有 函数 内部辅（）-》 整数 ｛ 返回 1 ｝
+函数 公开口（）-》 整数 ｛ 返回 2 ｝
+"#;
+        fs::write(&file, src).expect("write test ling file");
+        let md = generate_docs(&file, false).expect("generate docs");
+        let _ = fs::remove_dir_all(&tmp_dir);
+
+        assert!(md.contains("接口 可展示"), "应包含公开接口");
+        assert!(md.contains("（含默认实现）"), "应标注默认实现");
+        assert!(md.contains("结构 卡片"), "应包含公开结构");
+        assert!(md.contains("函数 公开算"), "应包含公开方法");
+        assert!(md.contains("常量 版本"), "应包含公开常量");
+        assert!(md.contains("函数 公开口"), "应包含公开函数");
+
+        assert!(!md.contains("内部接口"), "不应暴露私有接口");
+        assert!(!md.contains("内部态"), "不应暴露私有结构");
+        assert!(!md.contains("内部算"), "不应暴露私有方法");
+        assert!(!md.contains("秘钥"), "不应暴露私有常量");
+        assert!(!md.contains("内部辅"), "不应暴露私有函数");
+    }
 }

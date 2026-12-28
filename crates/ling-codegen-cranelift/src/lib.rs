@@ -237,6 +237,13 @@ fn build_host_isa(is_aot: bool) -> Result<std::sync::Arc<dyn cranelift_codegen::
     flag_builder
         .set("opt_level", if is_aot { "speed" } else { "none" })
         .map_err(|e| format!("Cranelift opt_level 错误: {}", e))?;
+    // Windows x86-64 栈按 4 KiB 守护页按需提交：对大型函数启用内联栈探测，防止单帧 >4 KiB 越过守护页触发 0xC0000005
+    flag_builder
+        .set("enable_probestack", "true")
+        .map_err(|e| format!("Cranelift enable_probestack 错误: {}", e))?;
+    flag_builder
+        .set("probestack_strategy", "inline")
+        .map_err(|e| format!("Cranelift probestack_strategy 错误: {}", e))?;
     let isa_builder = cranelift_native::builder()
         .map_err(|msg| format!("不支持当前宿主 CPU 架构: {}", msg))?;
     isa_builder

@@ -584,32 +584,79 @@ impl<'a> Lexer<'a> {
                                     if h.is_ascii_hexdigit() {
                                         hex.push(h);
                                         self.advance_char();
+                                    } else {
+                                        break;
                                     }
                                 }
                             }
-                            if let Ok(b) = u8::from_str_radix(&hex, 16) {
-                                buf.push(b as char);
+                            if hex.len() == 2 {
+                                if let Ok(b) = u8::from_str_radix(&hex, 16) {
+                                    buf.push(b as char);
+                                }
+                            } else {
+                                self.diagnostics.push(Diagnostic::error(
+                                    "E0006",
+                                    format!(
+                                        "十六进制转义 '\\x{}' 无效，需要恰好 2 位十六进制数字",
+                                        hex
+                                    ),
+                                    Span::new(start, self.pos),
+                                ));
                             }
                         }
                         'u' => {
                             if matches!(self.peek_char(), Some('{') | Some('｛')) {
                                 self.advance_char();
                                 let mut hex = String::new();
+                                let mut closed = false;
+                                let mut has_invalid = false;
                                 while let Some(h) = self.peek_char() {
                                     if matches!(h, '}' | '｝') {
                                         self.advance_char();
+                                        closed = true;
+                                        break;
+                                    }
+                                    if h == '\n' || h == close {
                                         break;
                                     }
                                     if h.is_ascii_hexdigit() {
                                         hex.push(h);
+                                    } else {
+                                        has_invalid = true;
                                     }
                                     self.advance_char();
                                 }
-                                if let Ok(code) = u32::from_str_radix(&hex, 16) {
-                                    if let Some(uc) = char::from_u32(code) {
-                                        buf.push(uc);
+                                if !closed || has_invalid || hex.is_empty() || hex.len() > 6 {
+                                    self.diagnostics.push(Diagnostic::error(
+                                        "E0006",
+                                        format!(
+                                            "Unicode 转义 '\\u{{{}}}' 格式无效（需 1~6 位合法十六进制码点并闭合）",
+                                            hex
+                                        ),
+                                        Span::new(start, self.pos),
+                                    ));
+                                } else {
+                                    match u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32)
+                                    {
+                                        Some(uc) => buf.push(uc),
+                                        None => {
+                                            self.diagnostics.push(Diagnostic::error(
+                                                "E0006",
+                                                format!(
+                                                    "Unicode 码点 '\\u{{{}}}' 超出合法标量值范围或为代理项",
+                                                    hex
+                                                ),
+                                                Span::new(start, self.pos),
+                                            ));
+                                        }
                                     }
                                 }
+                            } else {
+                                self.diagnostics.push(Diagnostic::error(
+                                    "E0006",
+                                    "Unicode 转义缺少花括号，正确写法为 '\\u{HHHH}'",
+                                    Span::new(start, self.pos),
+                                ));
                             }
                         }
                         other => {
@@ -652,8 +699,12 @@ impl<'a> Lexer<'a> {
                     self.advance_char();
                     self.advance_char();
                     let digits_start = self.pos;
+                    let mut has_bad_digit = false;
                     while let Some(ch) = self.peek_char() {
                         if ch == '_' || ch.is_digit(r) {
+                            self.advance_char();
+                        } else if ch.is_ascii_alphanumeric() {
+                            has_bad_digit = true;
                             self.advance_char();
                         } else {
                             break;
@@ -664,18 +715,30 @@ impl<'a> Lexer<'a> {
                         .filter(|&c| c != '_')
                         .collect();
                     let span = Span::new(start, self.pos);
-                    let kind = match i64::from_str_radix(&clean, r) {
-                        Ok(v) => TokenKind::Int(v),
-                        Err(_) => {
-                            self.diagnostics.push(Diagnostic::error(
-                                "E0003",
-                                format!(
-                                    "进制整数字面量 '{}' 无效或超出 64 位范围",
-                                    &self.src[start..self.pos]
-                                ),
-                                span,
-                            ));
-                            TokenKind::Int(0)
+                    let kind = if has_bad_digit || clean.is_empty() {
+                        self.diagnostics.push(Diagnostic::error(
+                            "E0003",
+                            format!(
+                                "进制整数字面量 '{}' 包含非法数字或缺少数字",
+                                &self.src[start..self.pos]
+                            ),
+                            span,
+                        ));
+                        TokenKind::Int(0)
+                    } else {
+                        match i64::from_str_radix(&clean, r) {
+                            Ok(v) => TokenKind::Int(v),
+                            Err(_) => {
+                                self.diagnostics.push(Diagnostic::error(
+                                    "E0003",
+                                    format!(
+                                        "进制整数字面量 '{}' 无效或超出 64 位范围",
+                                        &self.src[start..self.pos]
+                                    ),
+                                    span,
+                                ));
+                                TokenKind::Int(0)
+                            }
                         }
                     };
                     return Token { kind, span };
@@ -684,24 +747,55 @@ impl<'a> Lexer<'a> {
         }
 
         let mut is_float = false;
+        let mut has_dot = false;
+        let mut has_exponent = false;
+        let mut bad_number = false;
         while let Some(ch) = self.peek_char() {
             if ch.is_ascii_digit() || ch == '_' {
                 self.advance_char();
             } else if ch == '.' && self.peek_second_char().is_some_and(|c| c.is_ascii_digit()) {
-                if is_float {
+                if has_dot || has_exponent {
                     break;
                 }
+                has_dot = true;
                 is_float = true;
                 self.advance_char();
-            } else if (ch == 'e' || ch == 'E')
-                && self
-                    .peek_second_char()
-                    .is_some_and(|c| c.is_ascii_digit() || c == '+' || c == '-')
-            {
-                is_float = true;
-                self.advance_char();
-                if matches!(self.peek_char(), Some('+') | Some('-')) {
+            } else if ch == 'e' || ch == 'E' {
+                if has_exponent {
+                    bad_number = true;
                     self.advance_char();
+                    if matches!(self.peek_char(), Some('+') | Some('-')) {
+                        self.advance_char();
+                    }
+                    continue;
+                }
+                let next = self.peek_second_char();
+                let valid_exp_start = next.is_some_and(|c| c.is_ascii_digit() || c == '_');
+                let signed_exp = next.is_some_and(|c| c == '+' || c == '-');
+                if valid_exp_start || signed_exp {
+                    has_exponent = true;
+                    is_float = true;
+                    self.advance_char();
+                    if matches!(self.peek_char(), Some('+') | Some('-')) {
+                        self.advance_char();
+                    }
+                    let exp_start = self.pos;
+                    let mut exp_digits = 0usize;
+                    while let Some(ec) = self.peek_char() {
+                        if ec.is_ascii_digit() {
+                            exp_digits += 1;
+                            self.advance_char();
+                        } else if ec == '_' {
+                            self.advance_char();
+                        } else {
+                            break;
+                        }
+                    }
+                    if exp_digits == 0 || self.pos == exp_start {
+                        bad_number = true;
+                    }
+                } else {
+                    break;
                 }
             } else {
                 break;
@@ -713,7 +807,14 @@ impl<'a> Lexer<'a> {
             self.advance_char();
         }
         let span = Span::new(start, self.pos);
-        let kind = if is_float {
+        let kind = if bad_number {
+            self.diagnostics.push(Diagnostic::error(
+                "E0003",
+                format!("科学计数法数字字面量 '{}' 格式无效", text),
+                span,
+            ));
+            TokenKind::Float(0.0)
+        } else if is_float {
             match clean.parse::<f64>() {
                 Ok(v) if v.is_finite() => TokenKind::Float(v),
                 _ => {

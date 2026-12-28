@@ -12,6 +12,10 @@ fn set_cur_module_from_symbol(sym: &str) {
     CUR_MODULE.with(|c| *c.borrow_mut() = prefix);
 }
 
+fn clear_cur_module() {
+    CUR_MODULE.with(|c| *c.borrow_mut() = None);
+}
+
 fn check_private_access(sym: &str, span: Span, info: &SemaInfo, diags: &mut Vec<Diagnostic>) {
     if !info.private_symbols.contains(sym) {
         return;
@@ -31,7 +35,6 @@ fn unify_generic_type(
     formal: &TypeExpr,
     actual: &InferredTy,
     type_params: &[String],
-    info: &SemaInfo,
     bindings: &mut HashMap<String, InferredTy>,
 ) {
     if matches!(actual, InferredTy::Unknown | InferredTy::Null) {
@@ -43,7 +46,7 @@ fn unify_generic_type(
         }
         TypeExpr::List(inner) => {
             if let InferredTy::List(ai) = actual {
-                unify_generic_type(inner, ai, type_params, info, bindings);
+                unify_generic_type(inner, ai, type_params, bindings);
             }
         }
         TypeExpr::Optional(inner) => {
@@ -51,18 +54,18 @@ fn unify_generic_type(
                 InferredTy::Optional(ai) => ai.as_ref(),
                 other => other,
             };
-            unify_generic_type(inner, a_inner, type_params, info, bindings);
+            unify_generic_type(inner, a_inner, type_params, bindings);
         }
         TypeExpr::Map(k, v) => {
             if let InferredTy::Map(ak, av) = actual {
-                unify_generic_type(k, ak, type_params, info, bindings);
-                unify_generic_type(v, av, type_params, info, bindings);
+                unify_generic_type(k, ak, type_params, bindings);
+                unify_generic_type(v, av, type_params, bindings);
             }
         }
         TypeExpr::Generic { args, .. } => {
             if let InferredTy::GenericInst { args: a_args, .. } = actual {
                 for (f, a) in args.iter().zip(a_args.iter()) {
-                    unify_generic_type(f, a, type_params, info, bindings);
+                    unify_generic_type(f, a, type_params, bindings);
                 }
             }
         }
@@ -73,9 +76,9 @@ fn unify_generic_type(
             } = actual
             {
                 for (f, a) in params.iter().zip(ap.iter()) {
-                    unify_generic_type(f, a, type_params, info, bindings);
+                    unify_generic_type(f, a, type_params, bindings);
                 }
-                unify_generic_type(ret, ar, type_params, info, bindings);
+                unify_generic_type(ret, ar, type_params, bindings);
             }
         }
         _ => {}
@@ -578,28 +581,25 @@ pub fn check(program: &Program) -> Result<SemaInfo, Vec<Diagnostic>> {
                     for tm in &tr_decl.methods {
                         if let Some(ref def_body) = tm.default_body {
                             let key = (im.target.clone(), tm.name.clone());
-                            if !info.impl_methods.contains_key(&key) {
+                            info.impl_methods.entry(key).or_insert_with(|| {
                                 let mut params = tm.params.clone();
                                 if let Some(first) = params.first_mut() {
                                     if first.name == "自身" {
                                         first.ty = TypeExpr::Named(im.target.clone());
                                     }
                                 }
-                                info.impl_methods.insert(
-                                    key,
-                                    FlowDecl {
-                                        name: tm.name.clone(),
-                                        type_params: im.type_params.clone(),
-                                        type_bounds: im.type_bounds.clone(),
-                                        is_private: false,
-                                        doc: tm.doc.clone(),
-                                        params,
-                                        ret_ty: tm.ret_ty.clone(),
-                                        body: def_body.clone(),
-                                        span: tm.span,
-                                    },
-                                );
-                            }
+                                FlowDecl {
+                                    name: tm.name.clone(),
+                                    type_params: im.type_params.clone(),
+                                    type_bounds: im.type_bounds.clone(),
+                                    is_private: false,
+                                    doc: tm.doc.clone(),
+                                    params,
+                                    ret_ty: tm.ret_ty.clone(),
+                                    body: def_body.clone(),
+                                    span: tm.span,
+                                }
+                            });
                         }
                     }
                 }
@@ -612,11 +612,12 @@ pub fn check(program: &Program) -> Result<SemaInfo, Vec<Diagnostic>> {
     let mut global_consts: HashSet<String> = HashSet::new();
     for decl in &program.decls {
         if let TopDecl::Const(c) = decl {
+            set_cur_module_from_symbol(&c.name);
             let inferred = infer_expr(&c.value, &global_env, &info, &mut diags);
             let final_ty = if let Some(ty) = &c.ty {
                 validate_type(ty, c.span, &info, &mut diags);
                 let expected = InferredTy::from_ast(ty, &info);
-                if !inferred.is_compatible_with(&expected) {
+                if !inferred.is_compatible_with_info(&expected, &info) {
                     diags.push(Diagnostic::error(
                         "E2022",
                         format!(
@@ -636,14 +637,17 @@ pub fn check(program: &Program) -> Result<SemaInfo, Vec<Diagnostic>> {
             global_consts.insert(c.name.clone());
         }
     }
+    clear_cur_module();
 
     // 第二遍：校验结构体、任务、流程（含深度表达式类型与字段存在性检查）
     for decl in &program.decls {
         match decl {
             TopDecl::TypeAlias(ta) => {
+                set_cur_module_from_symbol(&ta.name);
                 validate_type_with_params(&ta.ty, ta.span, &info, &ta.type_params, &mut diags);
             }
             TopDecl::Struct(s) => {
+                set_cur_module_from_symbol(&s.name);
                 let mut seen_fields = HashSet::new();
                 for f in &s.fields {
                     if !seen_fields.insert(&f.name) {
@@ -657,6 +661,7 @@ pub fn check(program: &Program) -> Result<SemaInfo, Vec<Diagnostic>> {
                 }
             }
             TopDecl::Tool(t) => {
+                set_cur_module_from_symbol(&t.name);
                 for p in &t.params {
                     validate_type(&p.ty, p.span, &info, &mut diags);
                 }
@@ -665,6 +670,7 @@ pub fn check(program: &Program) -> Result<SemaInfo, Vec<Diagnostic>> {
                 }
             }
             TopDecl::Task(t) => {
+                set_cur_module_from_symbol(&t.name);
                 for p in &t.params {
                     validate_type(&p.ty, p.span, &info, &mut diags);
                 }
@@ -719,7 +725,7 @@ pub fn check(program: &Program) -> Result<SemaInfo, Vec<Diagnostic>> {
                     if let Some(def) = &p.default {
                         let dt = infer_expr(def, &global_env, &info, &mut diags);
                         let expected = InferredTy::from_ast(&p.ty, &info);
-                        if !dt.is_compatible_with(&expected) {
+                        if !dt.is_compatible_with_info(&expected, &info) {
                             diags.push(Diagnostic::error(
                                 "E2022",
                                 format!(
@@ -755,6 +761,7 @@ pub fn check(program: &Program) -> Result<SemaInfo, Vec<Diagnostic>> {
                 );
             }
             TopDecl::Trait(tr) => {
+                set_cur_module_from_symbol(&tr.name);
                 for tm in &tr.methods {
                     for p in &tm.params {
                         validate_type_with_params(
@@ -778,6 +785,7 @@ pub fn check(program: &Program) -> Result<SemaInfo, Vec<Diagnostic>> {
                 }
             }
             TopDecl::Impl(im) => {
+                set_cur_module_from_symbol(&im.target);
                 if !info.structs.contains_key(&im.target) && !info.enum_defs.contains_key(&im.target)
                 {
                     diags.push(Diagnostic::error(
@@ -786,8 +794,9 @@ pub fn check(program: &Program) -> Result<SemaInfo, Vec<Diagnostic>> {
                         im.span,
                     ));
                 }
-                // 接口实现契约校验（E2040 未定义接口 / E2041 缺漏或签名不匹配）
+                // 接口实现契约校验（E2040 未定义接口 / E2041 缺漏或签名不匹配 / E2045 私有接口越权）
                 if let Some(ref tr_name) = im.trait_name {
+                    check_private_access(tr_name, im.span, &info, &mut diags);
                     if let Some(tr_decl) = info.traits.get(tr_name) {
                         for req in &tr_decl.methods {
                             if let Some(impl_m) = im.methods.iter().find(|m| m.name == req.name) {
@@ -804,6 +813,34 @@ pub fn check(program: &Program) -> Result<SemaInfo, Vec<Diagnostic>> {
                                         ),
                                         impl_m.span,
                                     ));
+                                } else {
+                                    for (idx, (req_p, impl_p)) in
+                                        req.params.iter().zip(impl_m.params.iter()).enumerate()
+                                    {
+                                        if idx == 0 && (req_p.name == "自身" || impl_p.name == "自身")
+                                        {
+                                            continue;
+                                        }
+                                        let req_pty = InferredTy::from_ast(&req_p.ty, &info);
+                                        let impl_pty = InferredTy::from_ast(&impl_p.ty, &info);
+                                        if !impl_pty.is_compatible_with_info(&req_pty, &info)
+                                            || !req_pty.is_compatible_with_info(&impl_pty, &info)
+                                        {
+                                            diags.push(Diagnostic::error(
+                                                "E2041",
+                                                format!(
+                                                    "类型 '{}' 实现接口 '{}' 的方法 '{}' 第 {} 个参数类型不匹配：接口要求 {}，实际实现 {}",
+                                                    im.target,
+                                                    tr_name,
+                                                    req.name,
+                                                    idx + 1,
+                                                    req_pty.display_zh(),
+                                                    impl_pty.display_zh()
+                                                ),
+                                                impl_p.span,
+                                            ));
+                                        }
+                                    }
                                 }
                                 let req_ret = InferredTy::from_ast(&req.ret_ty, &info);
                                 let impl_ret = InferredTy::from_ast(&impl_m.ret_ty, &info);
@@ -841,12 +878,14 @@ pub fn check(program: &Program) -> Result<SemaInfo, Vec<Diagnostic>> {
                     }
                 }
                 for m in &im.methods {
+                    let mut m_type_params = im.type_params.clone();
+                    m_type_params.extend(m.type_params.iter().cloned());
                     for p in &m.params {
-                        validate_type_with_params(&p.ty, p.span, &info, &m.type_params, &mut diags);
+                        validate_type_with_params(&p.ty, p.span, &info, &m_type_params, &mut diags);
                         if let Some(def) = &p.default {
                             let dt = infer_expr(def, &global_env, &info, &mut diags);
                             let expected = InferredTy::from_ast(&p.ty, &info);
-                            if !dt.is_compatible_with(&expected) {
+                            if !dt.is_compatible_with_info(&expected, &info) {
                                 diags.push(Diagnostic::error(
                                     "E2022",
                                     format!(
@@ -858,14 +897,13 @@ pub fn check(program: &Program) -> Result<SemaInfo, Vec<Diagnostic>> {
                             }
                         }
                     }
-                    validate_type_with_params(&m.ret_ty, m.span, &info, &m.type_params, &mut diags);
+                    validate_type_with_params(&m.ret_ty, m.span, &info, &m_type_params, &mut diags);
                     let mut env = global_env.clone();
                     let mut const_names = global_consts.clone();
                     for p in &m.params {
                         env.insert(p.name.clone(), InferredTy::from_ast(&p.ty, &info));
                     }
                     let expected_ret = InferredTy::from_ast(&m.ret_ty, &info);
-                    set_cur_module_from_symbol(&im.target);
                     check_stmts(
                         &m.body,
                         &mut env,
@@ -878,6 +916,16 @@ pub fn check(program: &Program) -> Result<SemaInfo, Vec<Diagnostic>> {
                 }
             }
             TopDecl::Test(t) => {
+                // 主文件测试清空模块上下文；带 `[模块名]` 前缀的导入测试恢复其所属模块上下文
+                if let Some(rest) = t.name.strip_prefix('[') {
+                    if let Some((mod_prefix, _)) = rest.split_once(']') {
+                        set_cur_module_from_symbol(&format!("{}.__test__", mod_prefix));
+                    } else {
+                        clear_cur_module();
+                    }
+                } else {
+                    clear_cur_module();
+                }
                 let mut env = global_env.clone();
                 let res_ty = infer_expr(&t.input, &env, &info, &mut diags);
                 env.insert("结果".to_string(), res_ty);
@@ -892,9 +940,12 @@ pub fn check(program: &Program) -> Result<SemaInfo, Vec<Diagnostic>> {
                     }
                 }
             }
-            _ => {}
+            _ => {
+                clear_cur_module();
+            }
         }
     }
+    clear_cur_module();
 
     if diags.is_empty() {
         Ok(info)
@@ -916,6 +967,7 @@ fn validate_type_with_params(
 ) {
     match ty {
         TypeExpr::Named(n) => {
+            check_private_access(n, span, info, diags);
             if !type_params.iter().any(|tp| tp == n)
                 && !info.structs.contains_key(n)
                 && !info.type_aliases.contains_key(n)
@@ -928,6 +980,7 @@ fn validate_type_with_params(
             }
         }
         TypeExpr::Generic { name, args } => {
+            check_private_access(name, span, info, diags);
             let expected_arity = if let Some(sd) = info.structs.get(name) {
                 Some(sd.type_params.len())
             } else if let Some(tp) = info.type_alias_params.get(name) {
@@ -964,21 +1017,30 @@ fn validate_type_with_params(
                         for (tp, bound_trait) in &sd.type_bounds {
                             if let Some(pos) = sd.type_params.iter().position(|p| p == tp) {
                                 if let Some(arg_ty_expr) = args.get(pos) {
+                                    if matches!(arg_ty_expr, TypeExpr::Named(n) if type_params.iter().any(|p| p == n)) {
+                                        continue;
+                                    }
                                     let arg_ty = InferredTy::from_ast(arg_ty_expr, info);
-                                    if let Some(nom) = arg_ty.nominal_name() {
-                                        if !info
-                                            .trait_impls
+                                    if matches!(arg_ty, InferredTy::Unknown) {
+                                        continue;
+                                    }
+                                    let ok = if let Some(nom) = arg_ty.nominal_name() {
+                                        info.trait_impls
                                             .contains(&(nom.to_string(), bound_trait.clone()))
-                                        {
-                                            diags.push(Diagnostic::error(
-                                                "E2042",
-                                                format!(
-                                                    "类型 '{}' 未实现泛型参数 '{}' 要求的接口 '{}'",
-                                                    nom, tp, bound_trait
-                                                ),
-                                                span,
-                                            ));
-                                        }
+                                    } else {
+                                        matches!(&arg_ty, InferredTy::Trait(t) if t == bound_trait)
+                                    };
+                                    if !ok {
+                                        diags.push(Diagnostic::error(
+                                            "E2042",
+                                            format!(
+                                                "类型 {} 未实现泛型参数 '{}' 要求的接口 '{}'",
+                                                arg_ty.display_zh(),
+                                                tp,
+                                                bound_trait
+                                            ),
+                                            span,
+                                        ));
                                     }
                                 }
                             }
@@ -1079,19 +1141,34 @@ fn check_stmts(
                 }
                 let obj_ty = infer_expr_with_consts(target, env, const_names, info, diags);
                 let val_ty = infer_expr_with_consts(value, env, const_names, info, diags);
-                let struct_name = match &obj_ty {
-                    InferredTy::Struct(n) => Some(n.as_str()),
+                let (struct_name, inst_args): (Option<&str>, &[InferredTy]) = match &obj_ty {
+                    InferredTy::Struct(n) => (Some(n.as_str()), &[]),
+                    InferredTy::GenericInst { name, args } => {
+                        (Some(name.as_str()), args.as_slice())
+                    }
                     InferredTy::Optional(inner) => match inner.as_ref() {
-                        InferredTy::Struct(n) => Some(n.as_str()),
-                        _ => None,
+                        InferredTy::Struct(n) => (Some(n.as_str()), &[]),
+                        InferredTy::GenericInst { name, args } => {
+                            (Some(name.as_str()), args.as_slice())
+                        }
+                        _ => (None, &[]),
                     },
-                    _ => None,
+                    _ => (None, &[]),
                 };
                 if let Some(sname) = struct_name {
                     if let Some(sdecl) = info.structs.get(sname) {
                         if let Some(fdecl) = sdecl.fields.iter().find(|f| &f.name == field) {
-                            let expected = InferredTy::from_ast(&fdecl.ty, info);
-                            if !val_ty.is_compatible_with(&expected) {
+                            let expected = if !sdecl.type_params.is_empty() && !inst_args.is_empty()
+                            {
+                                let mut subst = HashMap::new();
+                                for (tp, arg) in sdecl.type_params.iter().zip(inst_args.iter()) {
+                                    subst.insert(tp.clone(), arg.clone());
+                                }
+                                InferredTy::from_ast_with_subst(&fdecl.ty, info, &subst)
+                            } else {
+                                InferredTy::from_ast(&fdecl.ty, info)
+                            };
+                            if !val_ty.is_compatible_with_info(&expected, info) {
                                 diags.push(Diagnostic::error(
                                     "E2022",
                                     format!(
@@ -1134,14 +1211,14 @@ fn check_stmts(
                 let val_ty = infer_expr(value, env, info, diags);
                 match tgt_ty {
                     InferredTy::List(elem_ty) => {
-                        if !idx_ty.is_compatible_with(&InferredTy::Int) {
+                        if !idx_ty.is_compatible_with_info(&InferredTy::Int, info) {
                             diags.push(Diagnostic::error(
                                 "E2027",
                                 format!("列表下标必须为整数，但得到了 {}", idx_ty.display_zh()),
                                 index.span,
                             ));
                         }
-                        if !val_ty.is_compatible_with(&elem_ty) {
+                        if !val_ty.is_compatible_with_info(&elem_ty, info) {
                             diags.push(Diagnostic::error(
                                 "E2022",
                                 format!(
@@ -1154,7 +1231,7 @@ fn check_stmts(
                         }
                     }
                     InferredTy::Map(kty, vty) => {
-                        if !idx_ty.is_compatible_with(&kty) {
+                        if !idx_ty.is_compatible_with_info(&kty, info) {
                             diags.push(Diagnostic::error(
                                 "E2027",
                                 format!(
@@ -1165,7 +1242,7 @@ fn check_stmts(
                                 index.span,
                             ));
                         }
-                        if !val_ty.is_compatible_with(&vty) {
+                        if !val_ty.is_compatible_with_info(&vty, info) {
                             diags.push(Diagnostic::error(
                                 "E2022",
                                 format!(
@@ -1242,11 +1319,17 @@ fn check_stmts(
                     let mut arm_env = env.clone();
                     let mut arm_consts = const_names.clone();
                     match &arm.pattern {
-                        None => has_default = true,
+                        None => {
+                            if arm.guard.is_none() {
+                                has_default = true;
+                            }
+                        }
                         Some(pat) => {
                             let mut all_pats = vec![pat];
                             all_pats.extend(arm.or_patterns.iter());
-                            for p in all_pats {
+                            let mut alt_binding_sets: Vec<HashSet<String>> = Vec::new();
+                            for p in &all_pats {
+                                let mut cur_names = HashSet::new();
                                 if let Some((vname, bindings)) =
                                     extract_adt_match_pattern(p, info)
                                 {
@@ -1255,6 +1338,7 @@ fn check_stmts(
                                     }
                                     for (bname, bty) in bindings {
                                         if bname != "_" {
+                                            cur_names.insert(bname.clone());
                                             arm_env.insert(bname, bty);
                                         }
                                     }
@@ -1265,6 +1349,17 @@ fn check_stmts(
                                             covered_lits.insert(s.clone());
                                         }
                                     }
+                                }
+                                alt_binding_sets.push(cur_names);
+                            }
+                            if alt_binding_sets.len() > 1 {
+                                let first_set = &alt_binding_sets[0];
+                                if alt_binding_sets[1..].iter().any(|s| s != first_set) {
+                                    diags.push(Diagnostic::error(
+                                        "E2029",
+                                        "或模式（`、`）的各个备选分支必须绑定完全一致的变量名",
+                                        arm.span,
+                                    ));
                                 }
                             }
                         }
@@ -1539,7 +1634,9 @@ fn stmts_always_exit(stmts: &[Stmt]) -> bool {
                 }
             }
             Stmt::Match { arms, .. } => {
-                let has_default = arms.iter().any(|a| a.pattern.is_none());
+                let has_default = arms
+                    .iter()
+                    .any(|a| a.pattern.is_none() && a.guard.is_none());
                 if has_default && arms.iter().all(|a| stmts_always_exit(&a.body)) {
                     return true;
                 }
@@ -1693,7 +1790,6 @@ fn infer_expr_with_consts(
                             &fdecl.ty,
                             &val_ty,
                             &sdecl.type_params,
-                            info,
                             &mut generic_bindings,
                         );
                     }
@@ -1988,7 +2084,22 @@ fn infer_expr_with_consts(
                         InferredTy::Int
                     }
                 }
-                BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => InferredTy::Int,
+                BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => {
+                    if !lt.is_compatible_with_info(&InferredTy::Int, info)
+                        || !rt.is_compatible_with_info(&InferredTy::Int, info)
+                    {
+                        diags.push(Diagnostic::error(
+                            "E2028",
+                            format!(
+                                "位运算仅支持整数类型，但得到了 {} 与 {}",
+                                lt.display_zh(),
+                                rt.display_zh()
+                            ),
+                            expr.span,
+                        ));
+                    }
+                    InferredTy::Int
+                }
                 BinOp::Coalesce => match lt {
                     InferredTy::Optional(inner) => *inner,
                     InferredTy::Null => rt,
@@ -2167,6 +2278,8 @@ fn infer_call_with_consts(
         })
         .collect();
 
+    check_private_access(callee, span, info, diags);
+
     if is_tool || info.tools.contains_key(callee) {
         let Some(tool) = info.tools.get(callee) else {
             diags.push(Diagnostic::error(
@@ -2189,8 +2302,6 @@ fn infer_call_with_consts(
         return InferredTy::from_ast(&task.ret_ty, info);
     }
 
-    check_private_access(callee, span, info, diags);
-
     if let Some(flow) = info.flows.get(callee) {
         let mut generic_bindings: HashMap<String, InferredTy> = HashMap::new();
         if !flow.type_params.is_empty() {
@@ -2201,7 +2312,7 @@ fn infer_call_with_consts(
                     flow.params.get(idx)
                 };
                 if let Some(p) = target_param {
-                    unify_generic_type(&p.ty, actual, &flow.type_params, info, &mut generic_bindings);
+                    unify_generic_type(&p.ty, actual, &flow.type_params, &mut generic_bindings);
                 }
             }
             if !flow.type_bounds.is_empty() {
@@ -2237,7 +2348,7 @@ fn infer_call_with_consts(
         } else {
             for (idx, (_, actual, aspan)) in arg_types.iter().enumerate() {
                 let expected = InferredTy::from_ast(&field_tys[idx], info);
-                if !actual.is_compatible_with(&expected) {
+                if !actual.is_compatible_with_info(&expected, info) {
                     diags.push(Diagnostic::error(
                         "E2022",
                         format!(
@@ -2334,6 +2445,10 @@ fn infer_call_with_consts(
                 Box::new(InferredTy::Text),
                 Box::new(InferredTy::Text),
             ))),
+            "选择通道" => InferredTy::Map(
+                Box::new(InferredTy::Text),
+                Box::new(InferredTy::Unknown),
+            ),
             "过滤" => arg_types
                 .first()
                 .map(|(_, ty, _)| ty.clone())
@@ -2550,6 +2665,8 @@ fn is_builtin(name: &str) -> bool {
             | "发送"
             | "接收"
             | "尝试接收"
+            | "限时接收"
+            | "选择通道"
             | "关闭通道"
             // v2.1 原生 CLI 命令行参数与进程退出
             | "取命令行参数"
@@ -2658,17 +2775,15 @@ fn infer_method_call(
         return InferredTy::Unknown;
     }
 
-    let type_name_opt = match recv_ty {
-        InferredTy::Struct(n) | InferredTy::Adt(n) | InferredTy::GenericInst { name: n, .. } => {
-            Some(n.as_str())
-        }
+    let (type_name_opt, inst_args): (Option<&str>, &[InferredTy]) = match recv_ty {
+        InferredTy::Struct(n) | InferredTy::Adt(n) => (Some(n.as_str()), &[]),
+        InferredTy::GenericInst { name, args } => (Some(name.as_str()), args.as_slice()),
         InferredTy::Optional(inner) => match inner.as_ref() {
-            InferredTy::Struct(n)
-            | InferredTy::Adt(n)
-            | InferredTy::GenericInst { name: n, .. } => Some(n.as_str()),
-            _ => None,
+            InferredTy::Struct(n) | InferredTy::Adt(n) => (Some(n.as_str()), &[]),
+            InferredTy::GenericInst { name, args } => (Some(name.as_str()), args.as_slice()),
+            _ => (None, &[]),
         },
-        _ => None,
+        _ => (None, &[]),
     };
     if let Some(tname) = type_name_opt {
         if let Some(mdecl) = info
@@ -2682,9 +2797,38 @@ fn infer_method_call(
                 .filter(|(i, p)| !(*i == 0 && p.name == "自身"))
                 .map(|(_, p)| p.clone())
                 .collect();
+            let mut subst: HashMap<String, InferredTy> = HashMap::new();
+            if let Some(sdecl) = info.structs.get(tname) {
+                for (tp, arg) in sdecl.type_params.iter().zip(inst_args.iter()) {
+                    subst.insert(tp.clone(), arg.clone());
+                }
+            }
+            if !mdecl.type_params.is_empty() {
+                for (idx, (name_opt, actual, _)) in arg_types.iter().enumerate() {
+                    let target_param = if let Some(n) = name_opt {
+                        non_self_params.iter().find(|p| p.name == *n)
+                    } else {
+                        non_self_params.get(idx)
+                    };
+                    if let Some(p) = target_param {
+                        unify_generic_type(&p.ty, actual, &mdecl.type_params, &mut subst);
+                    }
+                }
+                if !mdecl.type_bounds.is_empty() {
+                    check_type_bounds(&mdecl.type_bounds, &subst, span, info, diags);
+                }
+            }
             let full_name = format!("{}.{}", tname, method);
-            check_param_match(&full_name, &non_self_params, arg_types, span, info, diags);
-            return InferredTy::from_ast(&mdecl.ret_ty, info);
+            check_param_match_with_subst(
+                &full_name,
+                &non_self_params,
+                arg_types,
+                &subst,
+                span,
+                info,
+                diags,
+            );
+            return InferredTy::from_ast_with_subst(&mdecl.ret_ty, info, &subst);
         }
         diags.push(Diagnostic::error(
             "E2014",

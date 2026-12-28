@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>灵语（Ling）v2.0 0%-Rust 纯灵语全自举 WASM 在线编译器 Playground</title>
+<title>灵语（Ling）v2.3 0%-Rust 纯灵语全自举 WASM 在线编译器 Playground</title>
 <style>
   :root {
     --bg:#0b1120; --panel:#111827; --panel2:#0f172a; --border:#1f2937;
@@ -43,12 +43,13 @@
 <body>
 <header>
   <h1>
-    ⚡ 灵语（Ling）在线编译器 v2.0
+    ⚡ 灵语（Ling）在线编译器 v2.3
     <span id="selfhostBadge" class="badge">正在加载 0%-Rust 纯灵语全自举 WASM...</span>
     <span id="wasmBadge" class="badge">Rust 对比引擎待命</span>
   </h1>
   <div class="controls">
     <select id="preset">
+      <option value="v23">示例 0：v2.3 接口(Trait)/可见性/匹配守卫/闭区间/位运算与字节集</option>
       <option value="v09">示例 1：v0.9 方法/泛型/代数枚举解构 + 并发通道 + 内存回收</option>
       <option value="zh">示例 2：纯中文工单智能分流 + SAP 容错</option>
       <option value="v05">示例 3：v0.8 限流并发 + 内置 RAG 知识库 + MCP</option>
@@ -63,7 +64,7 @@
 <main>
   <section class="pane">
     <div class="pane-title">
-      <span>main.ling（v2.0 0%-Rust 纯灵语自举 WASM 主引擎 · 词法/E0010/E2020/E2029/MIR/格式化/SAP 100% 脱离 Rust）</span>
+      <span>main.ling（v2.3 0%-Rust 纯灵语自举 WASM 主引擎 · 词法/E0010/E2020/E2029/MIR/格式化/SAP 100% 脱离 Rust）</span>
       <span id="status">等待加载</span>
     </div>
     <textarea id="code" spellcheck="false"></textarea>
@@ -105,6 +106,43 @@
 <script src="./ling_selfhost_checker_bundle.js"></script>
 <script>
 const PRESETS = {
+  v23: `# 灵语 v2.3：接口(Trait)默认方法 + 公开/私有可见性 + 匹配或模式与守卫 + 闭区间 + 位运算/字节集
+公开 接口 可评分 ｛
+    函数 取分数（自身）-》 整数
+    函数 评级（自身）-》 文本 ｛
+        分 ＝ 自身。取分数（）
+        匹配 分 ｛
+            默认 若 分 》＝ 90 -》 ｛ 返回 “优秀” ｝
+            默认 若 分 》＝ 60 -》 ｛ 返回 “及格” ｝
+            默认 -》 ｛ 返回 “待提升” ｝
+        ｝
+    ｝
+｝
+
+公开 结构 成绩卡 ｛
+    宽：小数
+    高：小数
+    分数：整数
+｝
+
+实现 可评分 为 成绩卡 ｛
+    函数 取分数（自身）-》 整数 ｛ 返回 自身。分数 ｝
+｝
+
+私有 函数 内部加权（分：整数）-》 整数 ｛ 返回 分 ＋ 5 ｝
+
+流程 主流程《项：可评分》（卡：项，变换：函数（整数）-》 整数）-》 整数 ｛
+    总 ＝ 0
+    遍历 数 在 1。。＝5 ｛
+        匹配 数 ｛
+            1 、 2 -》 ｛ 总 ＋＝ 变换（数） ｝
+            3 、 4 若 数 ％ 2 ＝＝ 0 -》 ｛ 总 ＋＝ （数 ×× 2）＆ 15 ｝
+            默认 -》 ｛ 总 ＋＝ （（～0 ＾ 1）｜ 2） ｝
+        ｝
+    ｝
+    原 ＝ 文本转字节（卡。评级（））
+    返回 总 ＋ 字节长度（原）＋ 内部加权（卡。取分数（））
+｝`,
   v09: `# 灵语 v0.9：结构体方法 + 泛型 + 代数枚举解构 + 并发通道 + 内存回收
 结构 矩形 ｛
     宽：小数
@@ -296,7 +334,7 @@ let lastSap = null;
 const enc = new TextEncoder();
 const dec = new TextDecoder("utf-8");
 
-codeEl.value = PRESETS.v09;
+codeEl.value = PRESETS.v23;
 rawEl.value = PRESET_RAW.v09;
 
 function base64ToBytes(b64) {

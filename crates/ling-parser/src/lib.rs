@@ -271,12 +271,22 @@ fn prefix_program_namespace(prog: &mut Program, alias: &str) {
             }
             TopDecl::Struct(s) => {
                 s.name = qual(&s.name);
+                for (_, bound) in &mut s.type_bounds {
+                    if locals.contains(bound.as_str()) {
+                        *bound = qual(bound);
+                    }
+                }
                 for f in &mut s.fields {
                     rewrite_type_ns(&mut f.ty, &locals, alias);
                 }
             }
             TopDecl::TypeAlias(t) => {
                 t.name = qual(&t.name);
+                for (_, bound) in &mut t.type_bounds {
+                    if locals.contains(bound.as_str()) {
+                        *bound = qual(bound);
+                    }
+                }
                 rewrite_type_ns(&mut t.ty, &locals, alias);
             }
             TopDecl::Const(c) => {
@@ -313,6 +323,11 @@ fn prefix_program_namespace(prog: &mut Program, alias: &str) {
             }
             TopDecl::Flow(f) => {
                 f.name = qual(&f.name);
+                for (_, bound) in &mut f.type_bounds {
+                    if locals.contains(bound.as_str()) {
+                        *bound = qual(bound);
+                    }
+                }
                 for p in &mut f.params {
                     rewrite_type_ns(&mut p.ty, &locals, alias);
                     if let Some(def) = &mut p.default {
@@ -324,6 +339,11 @@ fn prefix_program_namespace(prog: &mut Program, alias: &str) {
             }
             TopDecl::Trait(tr) => {
                 tr.name = qual(&tr.name);
+                for (_, bound) in &mut tr.type_bounds {
+                    if locals.contains(bound.as_str()) {
+                        *bound = qual(bound);
+                    }
+                }
                 for m in &mut tr.methods {
                     for p in &mut m.params {
                         rewrite_type_ns(&mut p.ty, &locals, alias);
@@ -346,7 +366,17 @@ fn prefix_program_namespace(prog: &mut Program, alias: &str) {
                 if locals.contains(im.target.as_str()) {
                     im.target = qual(&im.target);
                 }
+                for (_, bound) in &mut im.type_bounds {
+                    if locals.contains(bound.as_str()) {
+                        *bound = qual(bound);
+                    }
+                }
                 for m in &mut im.methods {
+                    for (_, bound) in &mut m.type_bounds {
+                        if locals.contains(bound.as_str()) {
+                            *bound = qual(bound);
+                        }
+                    }
                     for p in &mut m.params {
                         rewrite_type_ns(&mut p.ty, &locals, alias);
                         if let Some(def) = &mut p.default {
@@ -580,7 +610,18 @@ fn rewrite_expr_ns(expr: &mut Expr, locals: &HashSet<String>, alias: &str) {
             }
             rewrite_stmts_ns(body, locals, alias);
         }
-        ExprKind::Lambda { body, .. } => {
+        ExprKind::Lambda {
+            param_types,
+            ret_ty,
+            body,
+            ..
+        } => {
+            for pt in param_types.iter_mut().flatten() {
+                rewrite_type_ns(pt, locals, alias);
+            }
+            if let Some(rt) = ret_ty {
+                rewrite_type_ns(rt, locals, alias);
+            }
             rewrite_stmts_ns(body, locals, alias);
         }
         ExprKind::Range { start, end, .. } => {
@@ -904,7 +945,7 @@ impl Parser {
     fn parse_trait_decl(&mut self, doc: Option<String>) -> Result<TraitDecl, ()> {
         let start = self.advance().span; // 消耗 `接口`
         let (name, _) = self.expect_ident("接口名称")?;
-        let type_params = self.parse_opt_type_params()?;
+        let (type_params, type_bounds) = self.parse_opt_type_params_with_bounds()?;
         self.expect(&TokenKind::LBrace, "'｛'")?;
         let mut methods = Vec::new();
         while !self.check(&TokenKind::RBrace) && !self.check(&TokenKind::Eof) {
@@ -946,6 +987,7 @@ impl Parser {
         Ok(TraitDecl {
             name,
             type_params,
+            type_bounds,
             is_private: false,
             doc,
             methods,
@@ -1088,7 +1130,15 @@ impl Parser {
             if self.check(&TokenKind::RBrace) {
                 break;
             }
+            let mut m_private = false;
+            if matches!(&self.current().kind, TokenKind::Ident(s) if s == "私有" || s == "公开") {
+                if let TokenKind::Ident(s) = &self.current().kind {
+                    m_private = s == "私有";
+                }
+                self.advance();
+            }
             let mut m = self.parse_method_decl(mdoc, &target)?;
+            m.is_private = m_private;
             for tp in &type_params {
                 if !m.type_params.contains(tp) {
                     m.type_params.push(tp.clone());
@@ -1638,14 +1688,15 @@ impl Parser {
                             (Some(first), alts)
                         };
                     let guard = if self.eat(&TokenKind::KwIf) {
-                        Some(self.parse_expr()?)
+                        Some(self.parse_or()?)
                     } else {
                         None
                     };
-                    if !self.eat(&TokenKind::Colon) && !self.eat(&TokenKind::Arrow) {
-                        if !self.check(&TokenKind::LBrace) {
-                            self.expect(&TokenKind::Colon, "':' 或 '-》'")?;
-                        }
+                    if !self.eat(&TokenKind::Colon)
+                        && !self.eat(&TokenKind::Arrow)
+                        && !self.check(&TokenKind::LBrace)
+                    {
+                        self.expect(&TokenKind::Colon, "':' 或 '-》'")?;
                     }
                     let (body, arm_end) = if self.check(&TokenKind::LBrace) {
                         self.parse_stmt_block()?
@@ -1782,6 +1833,9 @@ impl Parser {
             TokenKind::KwContinue => {
                 let span = self.advance().span;
                 Ok(Stmt::Continue { span })
+            }
+            TokenKind::Ident(ref s) if s == "选择" && self.peek(1).kind == TokenKind::LBrace => {
+                self.parse_select_stmt()
             }
             TokenKind::KwParallel => {
                 if self.peek(1).kind == TokenKind::KwFor {
@@ -2118,7 +2172,7 @@ impl Parser {
     }
 
     fn parse_factor(&mut self) -> Result<Expr, ()> {
-        let mut left = self.parse_power()?;
+        let mut left = self.parse_unary()?;
         loop {
             let op = match self.current().kind {
                 TokenKind::Star => BinOp::Mul,
@@ -2127,7 +2181,7 @@ impl Parser {
                 _ => break,
             };
             self.advance();
-            let right = self.parse_power()?;
+            let right = self.parse_unary()?;
             let span = left.span.merge(right.span);
             left = Expr {
                 kind: ExprKind::Binary {
@@ -2142,9 +2196,9 @@ impl Parser {
     }
 
     fn parse_power(&mut self) -> Result<Expr, ()> {
-        let left = self.parse_unary()?;
+        let left = self.parse_postfix()?;
         if self.eat(&TokenKind::StarStar) {
-            let right = self.parse_power()?;
+            let right = self.parse_unary()?;
             let span = left.span.merge(right.span);
             return Ok(Expr {
                 kind: ExprKind::Binary {
@@ -2196,7 +2250,7 @@ impl Parser {
                     span,
                 })
             }
-            _ => self.parse_postfix(),
+            _ => self.parse_power(),
         }
     }
 
@@ -2558,6 +2612,278 @@ impl Parser {
 
     /// 解析动态并发批处理：`并行 遍历 项 在 列表 [限流 N] ｛ ... ｝`
     /// 同时支持双变量 `并行 遍历 键，值 在 列表或映射 [限流 N] ｛ ... ｝`
+    fn parse_select_stmt(&mut self) -> Result<Stmt, ()> {
+        let start = self.advance().span; // 消耗上下文关键字 `选择`
+        self.expect(&TokenKind::LBrace, "'{'")?;
+        let mut recv_arms: Vec<(Expr, Option<String>, Vec<Stmt>, Span)> = Vec::new();
+        let mut timeout_arm: Option<(Expr, Vec<Stmt>, Span)> = None;
+        let mut default_arm: Option<(Vec<Stmt>, Span)> = None;
+        let mut closed_arm: Option<(Vec<Stmt>, Span)> = None;
+
+        while !self.check(&TokenKind::RBrace) && !self.check(&TokenKind::Eof) {
+            self.eat(&TokenKind::Semi);
+            self.eat(&TokenKind::Comma);
+            if self.check(&TokenKind::RBrace) {
+                break;
+            }
+            let arm_start = self.current().span;
+            enum ArmKind {
+                Recv(Expr, Option<String>),
+                Timeout(Expr),
+                Default,
+                Closed,
+            }
+            let kind = match &self.current().kind {
+                TokenKind::Ident(s) if s == "接收" => {
+                    self.advance();
+                    self.expect(&TokenKind::LParen, "'('")?;
+                    let ch_expr = self.parse_expr()?;
+                    self.expect(&TokenKind::RParen, "')'")?;
+                    let bind = if matches!(&self.current().kind, TokenKind::Ident(w) if w == "作为") {
+                        self.advance();
+                        let (bname, _) = self.expect_ident("接收消息绑定变量名")?;
+                        Some(bname)
+                    } else {
+                        None
+                    };
+                    ArmKind::Recv(ch_expr, bind)
+                }
+                TokenKind::Ident(s) if s == "超时" => {
+                    self.advance();
+                    self.expect(&TokenKind::LParen, "'('")?;
+                    let ms_expr = self.parse_expr()?;
+                    self.expect(&TokenKind::RParen, "')'")?;
+                    ArmKind::Timeout(ms_expr)
+                }
+                TokenKind::Ident(s) if s == "已关闭" => {
+                    self.advance();
+                    ArmKind::Closed
+                }
+                TokenKind::Ident(s) if s == "默认" => {
+                    self.advance();
+                    ArmKind::Default
+                }
+                _ => {
+                    let sp = self.current().span;
+                    self.diagnostics.push(Diagnostic::error(
+                        "E1016",
+                        "选择分支期望 '接收（通道）[作为 变量]'、'超时（毫秒）'、'已关闭' 或 '默认'",
+                        sp,
+                    ));
+                    return Err(());
+                }
+            };
+
+            if !self.eat(&TokenKind::Arrow) {
+                self.expect(&TokenKind::Colon, "':' 或 '->'")?;
+            }
+            let (body, arm_end) = if self.check(&TokenKind::LBrace) {
+                self.parse_stmt_block()?
+            } else {
+                let st = self.parse_stmt()?;
+                let sp = stmt_span(&st);
+                (vec![st], sp)
+            };
+            let arm_span = arm_start.merge(arm_end);
+            match kind {
+                ArmKind::Recv(ch, bind) => recv_arms.push((ch, bind, body, arm_span)),
+                ArmKind::Timeout(ms) => timeout_arm = Some((ms, body, arm_span)),
+                ArmKind::Default => default_arm = Some((body, arm_span)),
+                ArmKind::Closed => closed_arm = Some((body, arm_span)),
+            }
+            self.eat(&TokenKind::Comma);
+            self.eat(&TokenKind::Semi);
+        }
+        let end = self.expect(&TokenKind::RBrace, "'}'")?.span;
+        let full_span = start.merge(end);
+
+        // 脱糖为：
+        //   __选果_<off> ＝ 选择通道（【通0，通1，...】，超时毫秒）
+        //   __选索_<off> ＝ __选果_<off>【“索引”】
+        //   若 __选索_<off> ＝＝ 0 ｛ ... ｝ 否则 若 ... 否则 ｛ ... ｝
+        let suffix = start.start;
+        let res_var = format!("__选果_{}", suffix);
+        let idx_var = format!("__选索_{}", suffix);
+
+        let ch_list = Expr {
+            kind: ExprKind::List(recv_arms.iter().map(|(c, _, _, _)| c.clone()).collect()),
+            span: full_span,
+        };
+        let timeout_expr = if default_arm.is_some() {
+            Expr {
+                kind: ExprKind::Int(0),
+                span: full_span,
+            }
+        } else if let Some((ref ms, _, _)) = timeout_arm {
+            ms.clone()
+        } else {
+            Expr {
+                kind: ExprKind::Int(-1),
+                span: full_span,
+            }
+        };
+
+        let call_select = Expr {
+            kind: ExprKind::Call {
+                callee: "选择通道".to_string(),
+                args: vec![
+                    CallArg {
+                        name: None,
+                        value: ch_list,
+                        span: full_span,
+                    },
+                    CallArg {
+                        name: None,
+                        value: timeout_expr,
+                        span: full_span,
+                    },
+                ],
+                is_tool: false,
+            },
+            span: full_span,
+        };
+
+        let res_ident = || Expr {
+            kind: ExprKind::Ident(res_var.clone()),
+            span: full_span,
+        };
+        let idx_ident = || Expr {
+            kind: ExprKind::Ident(idx_var.clone()),
+            span: full_span,
+        };
+
+        // 构造尾部兜底（超时 / 默认 / 已关闭）
+        let fallback_body: Option<Vec<Stmt>> = match (closed_arm, default_arm.or_else(|| timeout_arm.map(|(_, b, s)| (b, s)))) {
+            (Some((cb, _)), Some((tb, _))) => Some(vec![Stmt::If {
+                cond: Expr {
+                    kind: ExprKind::Binary {
+                        op: BinOp::Eq,
+                        left: Box::new(Expr {
+                            kind: ExprKind::Index {
+                                target: Box::new(res_ident()),
+                                index: Box::new(Expr {
+                                    kind: ExprKind::String("状态".to_string()),
+                                    span: full_span,
+                                }),
+                            },
+                            span: full_span,
+                        }),
+                        right: Box::new(Expr {
+                            kind: ExprKind::String("已关闭".to_string()),
+                            span: full_span,
+                        }),
+                    },
+                    span: full_span,
+                },
+                then_body: cb,
+                else_body: Some(tb),
+                span: full_span,
+            }]),
+            (Some((cb, _)), None) => Some(vec![Stmt::If {
+                cond: Expr {
+                    kind: ExprKind::Binary {
+                        op: BinOp::Eq,
+                        left: Box::new(Expr {
+                            kind: ExprKind::Index {
+                                target: Box::new(res_ident()),
+                                index: Box::new(Expr {
+                                    kind: ExprKind::String("状态".to_string()),
+                                    span: full_span,
+                                }),
+                            },
+                            span: full_span,
+                        }),
+                        right: Box::new(Expr {
+                            kind: ExprKind::String("已关闭".to_string()),
+                            span: full_span,
+                        }),
+                    },
+                    span: full_span,
+                },
+                then_body: cb,
+                else_body: None,
+                span: full_span,
+            }]),
+            (None, Some((tb, _))) => Some(tb),
+            (None, None) => None,
+        };
+
+        let mut dispatch: Option<Vec<Stmt>> = fallback_body;
+        for (i, (_, bind_opt, mut body, arm_sp)) in recv_arms.into_iter().enumerate().rev() {
+            if let Some(bname) = bind_opt {
+                body.insert(
+                    0,
+                    Stmt::Assign {
+                        name: bname,
+                        value: Expr {
+                            kind: ExprKind::Index {
+                                target: Box::new(res_ident()),
+                                index: Box::new(Expr {
+                                    kind: ExprKind::String("值".to_string()),
+                                    span: arm_sp,
+                                }),
+                            },
+                            span: arm_sp,
+                        },
+                        span: arm_sp,
+                    },
+                );
+            }
+            let branch = Stmt::If {
+                cond: Expr {
+                    kind: ExprKind::Binary {
+                        op: BinOp::Eq,
+                        left: Box::new(idx_ident()),
+                        right: Box::new(Expr {
+                            kind: ExprKind::Int(i as i64),
+                            span: arm_sp,
+                        }),
+                    },
+                    span: arm_sp,
+                },
+                then_body: body,
+                else_body: dispatch,
+                span: arm_sp,
+            };
+            dispatch = Some(vec![branch]);
+        }
+
+        let mut stmts = vec![
+            Stmt::Assign {
+                name: res_var.clone(),
+                value: call_select,
+                span: full_span,
+            },
+            Stmt::Assign {
+                name: idx_var.clone(),
+                value: Expr {
+                    kind: ExprKind::Index {
+                        target: Box::new(res_ident()),
+                        index: Box::new(Expr {
+                            kind: ExprKind::String("索引".to_string()),
+                            span: full_span,
+                        }),
+                    },
+                    span: full_span,
+                },
+                span: full_span,
+            },
+        ];
+        if let Some(d) = dispatch {
+            stmts.extend(d);
+        }
+
+        Ok(Stmt::If {
+            cond: Expr {
+                kind: ExprKind::Bool(true),
+                span: full_span,
+            },
+            then_body: stmts,
+            else_body: None,
+            span: full_span,
+        })
+    }
+
     fn parse_parallel_for_expr(&mut self) -> Result<Expr, ()> {
         let start = self.expect(&TokenKind::KwParallel, "'并行'")?.span;
         self.expect(&TokenKind::KwFor, "'遍历'")?;
@@ -2592,31 +2918,64 @@ impl Parser {
     }
 
     fn is_typed_lambda_block(&self) -> bool {
+        // 排除直接以 `映射 ｛ ... ｝` / `并行 遍历 ... ｛ ... ｝` 开头的单表达式 Lambda
+        if matches!(self.peek(0).kind, TokenKind::KwParallel) {
+            return false;
+        }
+        if matches!(&self.peek(0).kind, TokenKind::Ident(s) if s == "映射")
+            && matches!(self.peek(1).kind, TokenKind::LBrace)
+        {
+            return false;
+        }
         let mut idx = 0usize;
         let mut angle_depth = 0usize;
         let mut paren_depth = 0usize;
         while idx < 32 {
             match self.peek(idx).kind {
-                TokenKind::LBrace if angle_depth == 0 && paren_depth == 0 => return idx > 0,
-                TokenKind::Eof | TokenKind::Semi | TokenKind::Comma | TokenKind::RParen
-                    if angle_depth == 0 && paren_depth == 0 =>
-                {
-                    return false;
+                TokenKind::LBrace if angle_depth == 0 && paren_depth == 0 => {
+                    if idx == 0 {
+                        return false;
+                    }
+                    // 若前面仅是 `结构名` 或 `模块.结构名` 且花括号内是 `{}` 或 `{ 字段: ... }`，则应解析为结构体构造表达式而非带返回类型的代码块闭包
+                    let is_plain_ident_or_qual = (idx == 1
+                        && matches!(self.peek(0).kind, TokenKind::Ident(_)))
+                        || (idx == 3
+                            && matches!(self.peek(0).kind, TokenKind::Ident(_))
+                            && matches!(self.peek(1).kind, TokenKind::Dot)
+                            && matches!(self.peek(2).kind, TokenKind::Ident(_)));
+                    if is_plain_ident_or_qual {
+                        let next1 = &self.peek(idx + 1).kind;
+                        let next2 = &self.peek(idx + 2).kind;
+                        if matches!(next1, TokenKind::RBrace)
+                            || (matches!(next1, TokenKind::Ident(_))
+                                && matches!(next2, TokenKind::Colon))
+                        {
+                            return false;
+                        }
+                    }
+                    return true;
                 }
+                TokenKind::Ident(_)
+                | TokenKind::TyText
+                | TokenKind::TyInt
+                | TokenKind::TyFloat
+                | TokenKind::TyBool
+                | TokenKind::TyImage
+                | TokenKind::TyFile
+                | TokenKind::KwNull
+                | TokenKind::KwFlow
+                | TokenKind::Dot
+                | TokenKind::LBracket
+                | TokenKind::RBracket
+                | TokenKind::Question
+                | TokenKind::Pipe
+                | TokenKind::Arrow => {}
+                TokenKind::Comma if angle_depth > 0 || paren_depth > 0 => {}
                 TokenKind::Lt => angle_depth += 1,
-                TokenKind::Gt => angle_depth = angle_depth.saturating_sub(1),
+                TokenKind::Gt if angle_depth > 0 => angle_depth -= 1,
                 TokenKind::LParen => paren_depth += 1,
-                TokenKind::RParen => paren_depth = paren_depth.saturating_sub(1),
-                TokenKind::Plus
-                | TokenKind::Minus
-                | TokenKind::Star
-                | TokenKind::Slash
-                | TokenKind::Percent
-                | TokenKind::EqEq
-                | TokenKind::BangEq
-                | TokenKind::AndAnd
-                | TokenKind::OrOr => return false,
-                _ => {}
+                TokenKind::RParen if paren_depth > 0 => paren_depth -= 1,
+                _ => return false,
             }
             idx += 1;
         }

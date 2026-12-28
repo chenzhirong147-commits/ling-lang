@@ -1,4 +1,4 @@
-mod conc;
+pub mod conc;
 pub mod cow;
 mod db;
 mod ffi;
@@ -1487,12 +1487,12 @@ pub extern "C" fn ling_rt_call_method(
             alloc_value(LingVal::str(out))
         }
         (LingVal::Map(m), "长度") => alloc_value(LingVal::Int(m.len() as i64)),
-        (LingVal::Map(m), "所有键") => {
+        (LingVal::Map(m) | LingVal::Struct { fields: m, .. }, "所有键") => {
             let mut ks: Vec<String> = m.keys().cloned().collect();
             ks.sort();
             alloc_value(LingVal::List(ks.into_iter().map(LingVal::str).collect()))
         }
-        (LingVal::Map(m), "所有值") => {
+        (LingVal::Map(m) | LingVal::Struct { fields: m, .. }, "所有值") => {
             let mut ks: Vec<&String> = m.keys().collect();
             ks.sort();
             let vals: SharedVec<LingVal> = ks.into_iter().filter_map(|k| m.get(k).cloned()).collect();
@@ -1646,7 +1646,26 @@ pub extern "C" fn ling_rt_binary(op_code: i64, left: i64, right: i64) -> i64 {
                 if b >= 0 && b <= u32::MAX as i64 {
                     return ling_rt_const_int(a.wrapping_pow(b as u32));
                 }
-                return alloc_value(LingVal::Float((a as f64).powf(b as f64)));
+                if b > u32::MAX as i64 {
+                    let res = match a {
+                        0 => 0,
+                        1 => 1,
+                        -1 => if b % 2 == 0 { 1 } else { -1 },
+                        _ => 0,
+                    };
+                    return ling_rt_const_int(res);
+                }
+                // 整数负幂保持整数语义（与整数除法 `1 / 2 == 0` 一致）；需浮点幂请用 `2.0 ** -1`
+                if a == 0 {
+                    record_runtime_error("幂运算错误：0 的负整数次幂无意义".into());
+                    return HANDLE_NULL;
+                }
+                let res = match a {
+                    1 => 1,
+                    -1 => if b % 2 == 0 { 1 } else { -1 },
+                    _ => 0,
+                };
+                return ling_rt_const_int(res);
             }
             15 => return ling_rt_const_int(a & b),
             16 => return ling_rt_const_int(a | b),
@@ -1756,7 +1775,24 @@ pub extern "C" fn ling_rt_binary(op_code: i64, left: i64, right: i64) -> i64 {
             (LingVal::Int(a), LingVal::Int(b)) if b >= 0 && b <= u32::MAX as i64 => {
                 LingVal::Int(a.wrapping_pow(b as u32))
             }
-            (LingVal::Int(a), LingVal::Int(b)) => LingVal::Float((a as f64).powf(b as f64)),
+            (LingVal::Int(a), LingVal::Int(b)) if b > u32::MAX as i64 => LingVal::Int(match a {
+                0 => 0,
+                1 => 1,
+                -1 => if b % 2 == 0 { 1 } else { -1 },
+                _ => 0,
+            }),
+            (LingVal::Int(a), LingVal::Int(b)) => {
+                if a == 0 {
+                    record_runtime_error("幂运算错误：0 的负整数次幂无意义".into());
+                    LingVal::Null
+                } else {
+                    LingVal::Int(match a {
+                        1 => 1,
+                        -1 => if b % 2 == 0 { 1 } else { -1 },
+                        _ => 0,
+                    })
+                }
+            }
             (LingVal::Float(a), LingVal::Float(b)) => LingVal::Float(a.powf(b)),
             (LingVal::Int(a), LingVal::Float(b)) => LingVal::Float((a as f64).powf(b)),
             (LingVal::Float(a), LingVal::Int(b)) => LingVal::Float(a.powf(b as f64)),
@@ -1966,7 +2002,7 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
             let keys = RT_CTX.with(|cell| {
                 let guard = cell.borrow();
                 match guard.as_ref().and_then(|c| c.heap.get(col_h as usize)) {
-                    Some(LingVal::Map(m)) => {
+                    Some(LingVal::Map(m) | LingVal::Struct { fields: m, .. }) => {
                         let mut ks: Vec<String> = m.keys().cloned().collect();
                         ks.sort();
                         ks.into_iter().map(LingVal::str).collect()
@@ -1976,6 +2012,39 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
             });
             return alloc_value(LingVal::List(keys));
         }
+    }
+
+    // 零拷贝原地写字节快路径：在 read_value 克隆 Arc 前直接就地写入，避免 O(N^2) COW 复制
+    if name == "写字节" {
+        if let (Some(&target_h), Some(&idx_h), Some(&val_h)) =
+            (staged.first(), staged.get(1), staged.get(2))
+        {
+            let idx = match read_value(idx_h) {
+                LingVal::Int(i) => i,
+                LingVal::Float(f) => f as i64,
+                _ => -1,
+            };
+            let byte_v = match read_value(val_h) {
+                LingVal::Int(i) => i & 0xFF,
+                LingVal::Float(f) => (f as i64) & 0xFF,
+                _ => 0,
+            };
+            let mut ok = false;
+            if target_h > 0 && idx >= 0 {
+                RT_CTX.with(|cell| {
+                    if let Some(ctx) = cell.borrow_mut().as_mut() {
+                        if let Some(LingVal::List(items)) = ctx.heap.get_mut(target_h as usize) {
+                            if (idx as u64) < (items.len() as u64) {
+                                items[idx as usize] = LingVal::Int(byte_v);
+                                ok = true;
+                            }
+                        }
+                    }
+                });
+            }
+            return if ok { HANDLE_TRUE } else { HANDLE_FALSE };
+        }
+        return HANDLE_FALSE;
     }
 
     let args: Vec<LingVal> = staged.iter().map(|&h| read_value(h)).collect();
@@ -2527,7 +2596,7 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
             alloc_value(LingVal::list(out))
         }
         "所有键" => match args.first() {
-            Some(LingVal::Map(m)) => {
+            Some(LingVal::Map(m) | LingVal::Struct { fields: m, .. }) => {
                 let mut keys: Vec<String> = m.keys().cloned().collect();
                 keys.sort();
                 alloc_value(LingVal::List(keys.into_iter().map(LingVal::str).collect()))
@@ -2535,7 +2604,7 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
             _ => alloc_value(LingVal::List(SharedVec::new())),
         },
         "所有值" => match args.first() {
-            Some(LingVal::Map(m)) => {
+            Some(LingVal::Map(m) | LingVal::Struct { fields: m, .. }) => {
                 let mut keys: Vec<&String> = m.keys().collect();
                 keys.sort();
                 let vals: SharedVec<LingVal> = keys.into_iter().filter_map(|k| m.get(k).cloned()).collect();
@@ -3378,26 +3447,40 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
         "左移" => {
             let a = match args.first() {
                 Some(LingVal::Int(i)) => *i,
-                _ => as_int(args.first(), 0) as i64,
+                Some(LingVal::Float(f)) => *f as i64,
+                _ => 0,
             };
-            let b = (match args.get(1) {
+            let shift = match args.get(1) {
                 Some(LingVal::Int(i)) => *i,
-                _ => as_int(args.get(1), 0) as i64,
-            })
-            .clamp(0, 63) as u32;
-            alloc_value(LingVal::Int(a.wrapping_shl(b)))
+                Some(LingVal::Float(f)) => *f as i64,
+                _ => 0,
+            };
+            let out = if !(0..64).contains(&shift) {
+                0
+            } else {
+                a.wrapping_shl(shift as u32)
+            };
+            alloc_value(LingVal::Int(out))
         }
         "右移" => {
             let a = match args.first() {
                 Some(LingVal::Int(i)) => *i,
-                _ => as_int(args.first(), 0) as i64,
+                Some(LingVal::Float(f)) => *f as i64,
+                _ => 0,
             };
-            let b = (match args.get(1) {
+            let shift = match args.get(1) {
                 Some(LingVal::Int(i)) => *i,
-                _ => as_int(args.get(1), 0) as i64,
-            })
-            .clamp(0, 63) as u32;
-            alloc_value(LingVal::Int(a.wrapping_shr(b)))
+                Some(LingVal::Float(f)) => *f as i64,
+                _ => 0,
+            };
+            let out = if shift < 0 {
+                0
+            } else if shift >= 64 {
+                if a < 0 { -1 } else { 0 }
+            } else {
+                a.wrapping_shr(shift as u32)
+            };
+            alloc_value(LingVal::Int(out))
         }
         "位与" => {
             let a = match args.first() {
@@ -3440,8 +3523,17 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
             alloc_value(LingVal::Int(!a))
         }
         "建字节集" => {
-            let len = as_int(args.first(), 0).clamp(0, 64 * 1024 * 1024) as usize;
-            let fill = (as_int(args.get(1), 0) & 0xFF) as i64;
+            let raw_len = match args.first() {
+                Some(LingVal::Int(i)) => *i,
+                Some(LingVal::Float(f)) => *f as i64,
+                _ => 0,
+            };
+            let len = raw_len.clamp(0, 64 * 1024 * 1024) as usize;
+            let fill = match args.get(1) {
+                Some(LingVal::Int(i)) => *i & 0xFF,
+                Some(LingVal::Float(f)) => (*f as i64) & 0xFF,
+                _ => 0,
+            };
             alloc_value(LingVal::List(SharedVec::from(vec![LingVal::Int(fill); len])))
         }
         "文本转字节" => {
@@ -3478,9 +3570,13 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
             alloc_value(LingVal::Int(len))
         }
         "读字节" => {
-            let idx = as_int(args.get(1), 0);
+            let idx = match args.get(1) {
+                Some(LingVal::Int(i)) => *i,
+                Some(LingVal::Float(f)) => *f as i64,
+                _ => -1,
+            };
             let out = match args.first() {
-                Some(LingVal::List(items)) if idx >= 0 && (idx as usize) < items.len() => {
+                Some(LingVal::List(items)) if idx >= 0 && (idx as u64) < (items.len() as u64) => {
                     match &items[idx as usize] {
                         LingVal::Int(v) => *v & 0xFF,
                         _ => 0,
@@ -3490,32 +3586,23 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
             };
             alloc_value(LingVal::Int(out))
         }
-        "写字节" => {
-            let target_h = staged.first().copied().unwrap_or(0);
-            let idx = as_int(args.get(1), -1);
-            let byte_v = (as_int(args.get(2), 0) & 0xFF) as i64;
-            let mut ok = false;
-            if target_h > 0 && idx >= 0 {
-                RT_CTX.with(|cell| {
-                    if let Some(ctx) = cell.borrow_mut().as_mut() {
-                        if let Some(LingVal::List(items)) = ctx.heap.get_mut(target_h as usize) {
-                            if (idx as usize) < items.len() {
-                                items[idx as usize] = LingVal::Int(byte_v);
-                                ok = true;
-                            }
-                        }
-                    }
-                });
-            }
-            alloc_value(LingVal::Bool(ok))
-        }
         "字节切片" => {
             let out = match args.first() {
                 Some(LingVal::List(items)) => {
-                    let len = items.len() as i32;
-                    let s = as_int(args.get(1), 0).clamp(0, len) as usize;
-                    let e = as_int(args.get(2), len).clamp(s as i32, len) as usize;
-                    LingVal::List(SharedVec::from(items[s..e].to_vec()))
+                    let len = items.len() as i64;
+                    let raw_s = match args.get(1) {
+                        Some(LingVal::Int(i)) => *i,
+                        Some(LingVal::Float(f)) => *f as i64,
+                        _ => 0,
+                    };
+                    let raw_e = match args.get(2) {
+                        Some(LingVal::Int(i)) => *i,
+                        Some(LingVal::Float(f)) => *f as i64,
+                        _ => len,
+                    };
+                    let norm_s = if raw_s < 0 { len + raw_s } else { raw_s }.clamp(0, len);
+                    let norm_e = if raw_e < 0 { len + raw_e } else { raw_e }.clamp(norm_s, len);
+                    LingVal::List(SharedVec::from(items[norm_s as usize..norm_e as usize].to_vec()))
                 }
                 _ => LingVal::List(SharedVec::new()),
             };
@@ -3608,6 +3695,36 @@ pub extern "C" fn ling_rt_call_builtin(name_ptr: *const u8, name_len: usize) -> 
                 _ => 0,
             };
             alloc_value(conc::channel_try_recv(id))
+        }
+        "限时接收" => {
+            let id = match args.first() {
+                Some(LingVal::Int(i)) => *i,
+                _ => 0,
+            };
+            let timeout_ms = match args.get(1) {
+                Some(LingVal::Int(i)) => *i,
+                Some(LingVal::Float(f)) => *f as i64,
+                _ => 0,
+            };
+            alloc_value(conc::channel_recv_timeout(id, timeout_ms))
+        }
+        "选择通道" => {
+            let ch_ids: Vec<i64> = match args.first() {
+                Some(LingVal::List(items)) => items
+                    .iter()
+                    .filter_map(|v| match v {
+                        LingVal::Int(i) => Some(*i),
+                        _ => None,
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
+            let timeout_ms = match args.get(1) {
+                Some(LingVal::Int(i)) => *i,
+                Some(LingVal::Float(f)) => *f as i64,
+                _ => -1,
+            };
+            alloc_value(conc::channel_select(&ch_ids, timeout_ms))
         }
         "关闭通道" => {
             let id = match args.first() {

@@ -152,6 +152,8 @@ impl<'a, R: BufRead, W: Write> DapSession<'a, R, W> {
         let mut first_flow: Option<String> = None;
         let mut main_flow: Option<String> = None;
         let mut pending_consts: Vec<ConstDecl> = Vec::new();
+        let mut traits: HashMap<String, TraitDecl> = HashMap::new();
+        let mut trait_impl_targets: Vec<(String, String)> = Vec::new();
         for decl in prog.decls {
             match decl {
                 TopDecl::Flow(f) => {
@@ -163,7 +165,13 @@ impl<'a, R: BufRead, W: Write> DapSession<'a, R, W> {
                     }
                     self.flows.insert(f.name.clone(), f);
                 }
+                TopDecl::Trait(tr) => {
+                    traits.insert(tr.name.clone(), tr);
+                }
                 TopDecl::Impl(im) => {
+                    if let Some(tr_name) = im.trait_name {
+                        trait_impl_targets.push((im.target.clone(), tr_name));
+                    }
                     for m in im.methods {
                         self.methods.insert((im.target.clone(), m.name.clone()), m);
                     }
@@ -181,6 +189,28 @@ impl<'a, R: BufRead, W: Write> DapSession<'a, R, W> {
                     pending_consts.push(c);
                 }
                 _ => {}
+            }
+        }
+        // 为实现接口但未覆写的类型补充接口默认方法
+        for (target, tr_name) in trait_impl_targets {
+            if let Some(tr) = traits.get(&tr_name) {
+                for tm in &tr.methods {
+                    if let Some(ref def_body) = tm.default_body {
+                        self.methods
+                            .entry((target.clone(), tm.name.clone()))
+                            .or_insert_with(|| FlowDecl {
+                                name: tm.name.clone(),
+                                type_params: Vec::new(),
+                                type_bounds: Vec::new(),
+                                is_private: false,
+                                doc: tm.doc.clone(),
+                                params: tm.params.clone(),
+                                ret_ty: tm.ret_ty.clone(),
+                                body: def_body.clone(),
+                                span: tm.span,
+                            });
+                    }
+                }
             }
         }
         for c in pending_consts {
@@ -569,36 +599,48 @@ impl<'a, R: BufRead, W: Write> DapSession<'a, R, W> {
                 Stmt::Match { target, arms, .. } => {
                     let tgt = self.eval_expr(target);
                     for arm in arms {
-                        match &arm.pattern {
-                            None => {
-                                let sig = self.exec_stmts(&arm.body);
-                                if !matches!(sig, FlowSignal::None) {
-                                    return sig;
-                                }
-                                break;
-                            }
+                        let matched_binds: Option<Vec<(String, LingVal)>> = match &arm.pattern {
+                            None => Some(Vec::new()),
                             Some(pat) => {
-                                if let Some(binds) = self.try_match_adt(&tgt, pat) {
-                                    if let Some(top) = self.frames.last_mut() {
-                                        for (k, v) in binds {
-                                            top.locals.insert(k, v);
+                                let mut found = None;
+                                for p in std::iter::once(pat).chain(arm.or_patterns.iter()) {
+                                    if let Some(binds) = self.try_match_pattern(&tgt, p, false) {
+                                        found = Some(binds);
+                                        break;
+                                    }
+                                }
+                                found
+                            }
+                        };
+                        if let Some(binds) = matched_binds {
+                            let mut saved: Vec<(String, Option<LingVal>)> = Vec::new();
+                            if let Some(top) = self.frames.last_mut() {
+                                for (k, v) in binds {
+                                    let prev = top.locals.insert(k.clone(), v);
+                                    saved.push((k, prev));
+                                }
+                            }
+                            let guard_ok = match &arm.guard {
+                                Some(g) => self.eval_expr(g).is_truthy(),
+                                None => true,
+                            };
+                            if !guard_ok {
+                                if let Some(top) = self.frames.last_mut() {
+                                    for (k, prev) in saved {
+                                        if let Some(old_v) = prev {
+                                            top.locals.insert(k, old_v);
+                                        } else {
+                                            top.locals.remove(&k);
                                         }
                                     }
-                                    let sig = self.exec_stmts(&arm.body);
-                                    if !matches!(sig, FlowSignal::None) {
-                                        return sig;
-                                    }
-                                    break;
                                 }
-                                let pv = self.eval_expr(pat);
-                                if tgt == pv {
-                                    let sig = self.exec_stmts(&arm.body);
-                                    if !matches!(sig, FlowSignal::None) {
-                                        return sig;
-                                    }
-                                    break;
-                                }
+                                continue;
                             }
+                            let sig = self.exec_stmts(&arm.body);
+                            if !matches!(sig, FlowSignal::None) {
+                                return sig;
+                            }
+                            break;
                         }
                     }
                 }
@@ -642,45 +684,85 @@ impl<'a, R: BufRead, W: Write> DapSession<'a, R, W> {
         FlowSignal::None
     }
 
-    fn try_match_adt(&self, tgt: &LingVal, pat: &Expr) -> Option<Vec<(String, LingVal)>> {
-        let LingVal::Enum {
-            variant, fields, ..
-        } = tgt
-        else {
+    fn try_match_pattern(
+        &mut self,
+        tgt: &LingVal,
+        pat: &Expr,
+        allow_bind_ident: bool,
+    ) -> Option<Vec<(String, LingVal)>> {
+        // 1. 范围模式 `start。。end` / `start。。＝end`
+        if let ExprKind::Range {
+            start,
+            end,
+            inclusive,
+        } = &pat.kind
+        {
+            let sv = self.eval_expr(start);
+            let ev = self.eval_expr(end);
+            if let (LingVal::Int(t), LingVal::Int(s), LingVal::Int(e)) = (tgt, sv, ev) {
+                let ok = if *inclusive {
+                    *t >= s && *t <= e
+                } else {
+                    *t >= s && *t < e
+                };
+                return if ok { Some(Vec::new()) } else { None };
+            }
             return None;
-        };
-        match &pat.kind {
-            ExprKind::Call { callee, args, .. } if self.enum_variants.contains_key(callee) => {
+        }
+        // 2. ADT 带载荷变体递归解构（支持嵌套 ADT 与字面量）
+        if let ExprKind::Call { callee, args, .. } = &pat.kind {
+            if self.enum_variants.contains_key(callee) {
+                let LingVal::Enum {
+                    variant, fields, ..
+                } = tgt
+                else {
+                    return None;
+                };
                 let short = callee.rsplit_once('.').map(|(_, v)| v).unwrap_or(callee);
                 if short != variant {
                     return None;
                 }
                 let mut binds = Vec::new();
                 for (i, a) in args.iter().enumerate() {
-                    if let ExprKind::Ident(n) = &a.value.kind {
-                        if n != "_" {
-                            binds.push((
-                                n.clone(),
-                                fields.get(i).cloned().unwrap_or(LingVal::Null),
-                            ));
-                        }
-                    }
+                    let fval = fields.get(i).cloned().unwrap_or(LingVal::Null);
+                    let sub = self.try_match_pattern(&fval, &a.value, true)?;
+                    binds.extend(sub);
                 }
-                Some(binds)
+                return Some(binds);
             }
-            ExprKind::Ident(v) if self.enum_variants.contains_key(v) && v == variant => {
-                Some(Vec::new())
+        }
+        // 3. 无载荷 ADT 变体或嵌套绑定变量/通配符
+        if let ExprKind::Ident(v) = &pat.kind {
+            if v == "_" {
+                return Some(Vec::new());
             }
-            ExprKind::FieldAccess { object, field } => {
-                if let ExprKind::Ident(e) = &object.kind {
-                    let qual = format!("{}.{}", e, field);
-                    if self.enum_variants.contains_key(&qual) && field == variant {
-                        return Some(Vec::new());
-                    }
+            if self.enum_variants.contains_key(v) {
+                return match tgt {
+                    LingVal::Enum { variant, .. } if variant == v => Some(Vec::new()),
+                    _ => None,
+                };
+            }
+            if allow_bind_ident {
+                return Some(vec![(v.clone(), tgt.clone())]);
+            }
+        }
+        if let ExprKind::FieldAccess { object, field } = &pat.kind {
+            if let ExprKind::Ident(e) = &object.kind {
+                let qual = format!("{}.{}", e, field);
+                if self.enum_variants.contains_key(&qual) {
+                    return match tgt {
+                        LingVal::Enum { variant, .. } if variant == field => Some(Vec::new()),
+                        _ => None,
+                    };
                 }
-                None
             }
-            _ => None,
+        }
+        // 4. 普通值/字面量相等匹配
+        let pv = self.eval_expr(pat);
+        if *tgt == pv {
+            Some(Vec::new())
+        } else {
+            None
         }
     }
 
@@ -831,6 +913,27 @@ impl<'a, R: BufRead, W: Write> DapSession<'a, R, W> {
                 eval_binary_val(*op, l, r)
             }
             ExprKind::Call { callee, args, .. } => {
+                if callee == "写字节" && args.len() >= 3 {
+                    let idx = match self.eval_expr(&args[1].value) {
+                        LingVal::Int(i) => i,
+                        _ => -1,
+                    };
+                    let bv = match self.eval_expr(&args[2].value) {
+                        LingVal::Int(i) => i & 0xFF,
+                        _ => 0,
+                    };
+                    if let ExprKind::Ident(var_name) = &args[0].value.kind {
+                        if let Some(top) = self.frames.last_mut() {
+                            if let Some(LingVal::List(items)) = top.locals.get_mut(var_name) {
+                                if idx >= 0 && (idx as u64) < (items.len() as u64) {
+                                    items[idx as usize] = LingVal::Int(bv);
+                                    return LingVal::Bool(true);
+                                }
+                            }
+                        }
+                        return LingVal::Bool(false);
+                    }
+                }
                 let vals: Vec<LingVal> = args.iter().map(|a| self.eval_expr(&a.value)).collect();
                 self.eval_call(callee, vals)
             }
@@ -923,6 +1026,188 @@ impl<'a, R: BufRead, W: Write> DapSession<'a, R, W> {
                 Some(LingVal::Map(m)) => LingVal::Int(m.len() as i64),
                 _ => LingVal::Int(0),
             },
+            "左移" => match (args.first(), args.get(1)) {
+                (Some(LingVal::Int(a)), Some(LingVal::Int(b))) => {
+                    if !(0..64).contains(b) {
+                        LingVal::Int(0)
+                    } else {
+                        LingVal::Int(a.wrapping_shl(*b as u32))
+                    }
+                }
+                _ => LingVal::Int(0),
+            },
+            "右移" => match (args.first(), args.get(1)) {
+                (Some(LingVal::Int(a)), Some(LingVal::Int(b))) => {
+                    if *b < 0 {
+                        LingVal::Int(0)
+                    } else if *b >= 64 {
+                        LingVal::Int(if *a < 0 { -1 } else { 0 })
+                    } else {
+                        LingVal::Int(a.wrapping_shr(*b as u32))
+                    }
+                }
+                _ => LingVal::Int(0),
+            },
+            "位与" => match (args.first(), args.get(1)) {
+                (Some(LingVal::Int(a)), Some(LingVal::Int(b))) => LingVal::Int(a & b),
+                _ => LingVal::Int(0),
+            },
+            "位或" => match (args.first(), args.get(1)) {
+                (Some(LingVal::Int(a)), Some(LingVal::Int(b))) => LingVal::Int(a | b),
+                _ => LingVal::Int(0),
+            },
+            "位异或" => match (args.first(), args.get(1)) {
+                (Some(LingVal::Int(a)), Some(LingVal::Int(b))) => LingVal::Int(a ^ b),
+                _ => LingVal::Int(0),
+            },
+            "位非" => match args.first() {
+                Some(LingVal::Int(a)) => LingVal::Int(!a),
+                _ => LingVal::Int(0),
+            },
+            "建字节集" => {
+                let len = match args.first() {
+                    Some(LingVal::Int(i)) => (*i).clamp(0, 64 * 1024 * 1024) as usize,
+                    _ => 0,
+                };
+                let fill = match args.get(1) {
+                    Some(LingVal::Int(i)) => *i & 0xFF,
+                    _ => 0,
+                };
+                LingVal::List(vec![LingVal::Int(fill); len].into())
+            }
+            "文本转字节" => {
+                let s = args
+                    .first()
+                    .map(|v| v.to_display_string())
+                    .unwrap_or_default();
+                LingVal::List(
+                    s.as_bytes()
+                        .iter()
+                        .map(|&b| LingVal::Int(b as i64))
+                        .collect(),
+                )
+            }
+            "字节转文本" => {
+                let raw: Vec<u8> = match args.first() {
+                    Some(LingVal::List(items)) => items
+                        .iter()
+                        .map(|v| match v {
+                            LingVal::Int(i) => (*i & 0xFF) as u8,
+                            _ => 0,
+                        })
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                LingVal::str(String::from_utf8_lossy(&raw).into_owned())
+            }
+            "字节长度" => match args.first() {
+                Some(LingVal::List(items)) => LingVal::Int(items.len() as i64),
+                Some(LingVal::Str(s)) => LingVal::Int(s.len() as i64),
+                _ => LingVal::Int(0),
+            },
+            "读字节" => match (args.first(), args.get(1)) {
+                (Some(LingVal::List(items)), Some(LingVal::Int(idx)))
+                    if *idx >= 0 && (*idx as u64) < (items.len() as u64) =>
+                {
+                    match &items[*idx as usize] {
+                        LingVal::Int(v) => LingVal::Int(*v & 0xFF),
+                        _ => LingVal::Int(0),
+                    }
+                }
+                _ => LingVal::Int(-1),
+            },
+            "字节切片" => match args.first() {
+                Some(LingVal::List(items)) => {
+                    let len = items.len() as i64;
+                    let raw_s = match args.get(1) {
+                        Some(LingVal::Int(i)) => *i,
+                        _ => 0,
+                    };
+                    let raw_e = match args.get(2) {
+                        Some(LingVal::Int(i)) => *i,
+                        _ => len,
+                    };
+                    let ns = if raw_s < 0 { len + raw_s } else { raw_s }.clamp(0, len);
+                    let ne = if raw_e < 0 { len + raw_e } else { raw_e }.clamp(ns, len);
+                    LingVal::List(items[ns as usize..ne as usize].to_vec().into())
+                }
+                _ => LingVal::List(Default::default()),
+            },
+            "字节拼接" => {
+                let mut merged = Vec::new();
+                for a in &args {
+                    if let LingVal::List(items) = a {
+                        merged.extend(items.iter().cloned());
+                    }
+                }
+                LingVal::List(merged.into())
+            }
+            "创建通道" => {
+                let cap = match args.first() {
+                    Some(LingVal::Int(i)) => *i,
+                    _ => 0,
+                };
+                LingVal::Int(ling_rt::conc::channel_new(cap))
+            }
+            "发送" => {
+                let id = match args.first() {
+                    Some(LingVal::Int(i)) => *i,
+                    _ => 0,
+                };
+                let val = args.get(1).cloned().unwrap_or(LingVal::Null);
+                LingVal::Bool(ling_rt::conc::channel_send(id, val))
+            }
+            "接收" => {
+                let id = match args.first() {
+                    Some(LingVal::Int(i)) => *i,
+                    _ => 0,
+                };
+                ling_rt::conc::channel_recv(id)
+            }
+            "尝试接收" => {
+                let id = match args.first() {
+                    Some(LingVal::Int(i)) => *i,
+                    _ => 0,
+                };
+                ling_rt::conc::channel_try_recv(id)
+            }
+            "限时接收" => {
+                let id = match args.first() {
+                    Some(LingVal::Int(i)) => *i,
+                    _ => 0,
+                };
+                let ms = match args.get(1) {
+                    Some(LingVal::Int(i)) => *i,
+                    Some(LingVal::Float(f)) => *f as i64,
+                    _ => 0,
+                };
+                ling_rt::conc::channel_recv_timeout(id, ms)
+            }
+            "选择通道" => {
+                let ch_ids: Vec<i64> = match args.first() {
+                    Some(LingVal::List(items)) => items
+                        .iter()
+                        .filter_map(|v| match v {
+                            LingVal::Int(i) => Some(*i),
+                            _ => None,
+                        })
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                let ms = match args.get(1) {
+                    Some(LingVal::Int(i)) => *i,
+                    Some(LingVal::Float(f)) => *f as i64,
+                    _ => -1,
+                };
+                ling_rt::conc::channel_select(&ch_ids, ms)
+            }
+            "关闭通道" => {
+                let id = match args.first() {
+                    Some(LingVal::Int(i)) => *i,
+                    _ => 0,
+                };
+                LingVal::Bool(ling_rt::conc::channel_close(id))
+            }
             _ => LingVal::Null,
         }
     }
@@ -969,6 +1254,32 @@ fn eval_binary_val(op: BinOp, l: LingVal, r: LingVal) -> LingVal {
             (LingVal::Float(a), LingVal::Float(b)) if b != 0.0 => LingVal::Float(a % b),
             (LingVal::Int(a), LingVal::Float(b)) if b != 0.0 => LingVal::Float(a as f64 % b),
             (LingVal::Float(a), LingVal::Int(b)) if b != 0 => LingVal::Float(a % b as f64),
+            _ => LingVal::Null,
+        },
+        BinOp::Pow => match (l, r) {
+            (LingVal::Int(a), LingVal::Int(b)) if b >= 0 && b <= u32::MAX as i64 => {
+                LingVal::Int(a.wrapping_pow(b as u32))
+            }
+            (LingVal::Int(a), LingVal::Int(b)) => LingVal::Int(match a {
+                1 => 1,
+                -1 => if b % 2 == 0 { 1 } else { -1 },
+                _ => 0,
+            }),
+            (LingVal::Float(a), LingVal::Float(b)) => LingVal::Float(a.powf(b)),
+            (LingVal::Int(a), LingVal::Float(b)) => LingVal::Float((a as f64).powf(b)),
+            (LingVal::Float(a), LingVal::Int(b)) => LingVal::Float(a.powf(b as f64)),
+            _ => LingVal::Null,
+        },
+        BinOp::BitAnd => match (l, r) {
+            (LingVal::Int(a), LingVal::Int(b)) => LingVal::Int(a & b),
+            _ => LingVal::Null,
+        },
+        BinOp::BitOr => match (l, r) {
+            (LingVal::Int(a), LingVal::Int(b)) => LingVal::Int(a | b),
+            _ => LingVal::Null,
+        },
+        BinOp::BitXor => match (l, r) {
+            (LingVal::Int(a), LingVal::Int(b)) => LingVal::Int(a ^ b),
             _ => LingVal::Null,
         },
         BinOp::Eq => LingVal::Bool(l == r),
@@ -1250,5 +1561,60 @@ mod tests {
         let out_str = String::from_utf8(out_bytes).unwrap();
         assert!(out_str.contains("\"event\":\"stopped\""), "主文件断点不应被其他文件覆盖: {}", out_str);
         assert!(out_str.contains("返回值: 317"), "匹配后继续执行 + 尝试提前返回 + 负索引应得 317: {}", out_str);
+    }
+
+    #[test]
+    fn test_dap_p1_bitwise_bytes_trait_default_and_enhanced_match() {
+        let tmp = std::env::temp_dir().join("ling_dap_p1_test.ling");
+        std::fs::write(
+            &tmp,
+            "接口 可读 ｛\n\
+             \x20\x20\x20\x20函数 基（自身）-》 整数\n\
+             \x20\x20\x20\x20函数 双倍（自身）-》 整数 ｛ 返回 自身。基（） × 2 ｝\n\
+             ｝\n\
+             结构 卡 ｛ 分：整数 ｝\n\
+             实现 可读 为 卡 ｛ 函数 基（自身）-》 整数 ｛ 返回 自身。分 ｝ ｝\n\
+             类型 内 ＝ 数（整数）、空\n\
+             类型 外 ＝ 装（内）、无包\n\
+             流程 主流程（）-》 整数 ｛\n\
+             \x20\x20\x20\x20位 ＝ （2 ** 4） ｜ （3 ＆ 1）\n\
+             \x20\x20\x20\x20字 ＝ 文本转字节（“AB”）\n\
+             \x20\x20\x20\x20写字节（字，0，67）\n\
+             \x20\x20\x20\x20首 ＝ 读字节（字，0）\n\
+             \x20\x20\x20\x20卡实 ＝ 卡 ｛ 分：5 ｝\n\
+             \x20\x20\x20\x20级 ＝ 0\n\
+             \x20\x20\x20\x20匹配 6 ｛\n\
+             \x20\x20\x20\x20\x20\x20\x20\x201 、 2：级 ＝ 1\n\
+             \x20\x20\x20\x20\x20\x20\x20\x204。。＝9 若 真：级 ＝ 20\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20默认：级 ＝ 0\n\
+             \x20\x20\x20\x20｝\n\
+             \x20\x20\x20\x20包 ＝ 装（数（100））\n\
+             \x20\x20\x20\x20解 ＝ 0\n\
+             \x20\x20\x20\x20匹配 包 ｛\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20装（数（值）） 若 值 》 50：解 ＝ 值\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20默认：解 ＝ 0\n\
+             \x20\x20\x20\x20｝\n\
+             \x20\x20\x20\x20返回 位 ＋ 首 ＋ 卡实。双倍（） ＋ 级 ＋ 解\n\
+             ｝\n",
+        )
+        .unwrap();
+
+        let mut input = String::new();
+        input.push_str(&frame_dap(json!({ "seq": 1, "type": "request", "command": "initialize" })));
+        input.push_str(&frame_dap(json!({
+            "seq": 2, "type": "request", "command": "launch",
+            "arguments": { "program": tmp.to_string_lossy() }
+        })));
+        input.push_str(&frame_dap(json!({ "seq": 3, "type": "request", "command": "configurationDone" })));
+        input.push_str(&frame_dap(json!({ "seq": 4, "type": "request", "command": "disconnect" })));
+
+        let mut reader = Cursor::new(input.into_bytes());
+        let mut out_bytes = Vec::new();
+        run_dap_loop(&mut reader, &mut out_bytes);
+        let _ = std::fs::remove_file(&tmp);
+
+        let out_str = String::from_utf8(out_bytes).unwrap();
+        // 位=17 + 首=67 + 双倍=10 + 级=20 + 解=100 = 214
+        assert!(out_str.contains("返回值: 214"), "DAP P1 回归失败: {}", out_str);
     }
 }
