@@ -1,8 +1,0 @@
-[package]
-name = "ling-lexer"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-
-[dependencies]
-ling-span = { workspace = true }

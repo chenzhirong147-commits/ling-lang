@@ -13,8 +13,9 @@ jobs:
       - name: 3-Stage 0%-Rust Byte-Exact Fixed-Point Bootstrap (Stage-1 -> Stage-2 == Stage-3)
         shell: pwsh
         run: |
-          $seed = "dist/ling_full_native.exe"
+          $seed = "bootstrap/seed/ling_win64.exe"
           if (-not (Test-Path $seed)) { throw "Missing 0%-Rust seed binary: $seed" }
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
           & $seed --version
           & $seed build bootstrap/灵语全量自举驱动.ling --no-cache -o dist/ci_s2.exe
           if ($LASTEXITCODE -ne 0) { throw "Stage-2 bootstrap failed" }

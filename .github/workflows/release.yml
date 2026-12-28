@@ -17,7 +17,8 @@ jobs:
         shell: pwsh
         run: |
           $ver = $env:GITHUB_REF_NAME.TrimStart('v')
-          .\dist\ling_full_native.exe build bootstrap/灵语全量自举驱动.ling --no-cache -o dist/ling_s2.exe
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          .\bootstrap\seed\ling_win64.exe build bootstrap/灵语全量自举驱动.ling --no-cache -o dist/ling_s2.exe
           .\dist\ling_s2.exe build bootstrap/灵语全量自举驱动.ling --no-cache -o dist/ling_s3.exe
           $h2 = (Get-FileHash dist/ling_s2.exe -Algorithm SHA256).Hash
           $h3 = (Get-FileHash dist/ling_s3.exe -Algorithm SHA256).Hash
