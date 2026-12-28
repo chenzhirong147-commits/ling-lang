@@ -366,6 +366,9 @@ pub enum ExprKind {
         object: Box<Expr>,
         field: String,
     },
+    TryPropagate {
+        expr: Box<Expr>,
+    },
     Range {
         start: Box<Expr>,
         end: Box<Expr>,

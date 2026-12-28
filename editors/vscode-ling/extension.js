@@ -24,10 +24,9 @@ function resolveLingExecutable(configured) {
 }
 
 class LingLspClient {
-  constructor(execPath, diagCollection, useSelfhostLsp = true, outputChannel = null) {
+  constructor(execPath, diagCollection, outputChannel = null) {
     this.execPath = execPath;
     this.diagCollection = diagCollection;
-    this.useSelfhostLsp = Boolean(useSelfhostLsp);
     this.outputChannel = outputChannel;
     this.proc = null;
     this.nextId = 1;
@@ -41,8 +40,7 @@ class LingLspClient {
   start() {
     this.stopped = false;
     try {
-      const lspArgs = this.useSelfhostLsp ? ["--selfhost", "lsp"] : ["--rust", "lsp"];
-      this.proc = spawn(this.execPath, lspArgs, { stdio: ["pipe", "pipe", "pipe"] });
+      this.proc = spawn(this.execPath, ["lsp"], { stdio: ["pipe", "pipe", "pipe"] });
     } catch (err) {
       if (this.outputChannel) this.outputChannel.appendLine(`[ling-lsp] 启动失败: ${err}`);
       return;
@@ -349,13 +347,11 @@ async function runLingSimpleCommand(execPath, subcmd, extraArgs = []) {
 function activate(context) {
   const cfg = vscode.workspace.getConfiguration("ling");
   const execPath = resolveLingExecutable(cfg.get("executablePath"));
-  const useSelfhostLsp = cfg.get("useSelfhostLsp", true) !== false;
-  const useSelfhostDap = cfg.get("useSelfhostDap", true) !== false;
   const diags = vscode.languages.createDiagnosticCollection("ling");
   const outChan = vscode.window.createOutputChannel("Ling Language Server");
   context.subscriptions.push(diags, outChan);
 
-  client = new LingLspClient(execPath, diags, useSelfhostLsp, outChan);
+  client = new LingLspClient(execPath, diags, outChan);
   client.start();
 
   const toDocSymbol = (s) => {
@@ -502,8 +498,7 @@ function activate(context) {
     ),
     vscode.debug.registerDebugAdapterDescriptorFactory("ling", {
       createDebugAdapterDescriptor() {
-        const dapArgs = useSelfhostDap ? ["--selfhost", "debug"] : ["--rust", "debug"];
-        return new vscode.DebugAdapterExecutable(execPath, dapArgs);
+        return new vscode.DebugAdapterExecutable(execPath, ["debug"]);
       },
     }),
     vscode.languages.registerDocumentFormattingEditProvider("ling", {

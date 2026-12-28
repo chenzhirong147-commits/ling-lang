@@ -594,6 +594,9 @@ fn rewrite_expr_ns(expr: &mut Expr, locals: &HashSet<String>, alias: &str) {
         ExprKind::FieldAccess { object, .. } | ExprKind::OptionalFieldAccess { object, .. } => {
             rewrite_expr_ns(object, locals, alias);
         }
+        ExprKind::TryPropagate { expr } => {
+            rewrite_expr_ns(expr, locals, alias);
+        }
         ExprKind::Index { target, index } => {
             rewrite_expr_ns(target, locals, alias);
             rewrite_expr_ns(index, locals, alias);
@@ -2340,11 +2343,113 @@ impl Parser {
                     },
                     span,
                 };
+            } else if self.check(&TokenKind::Question) {
+                let qspan = self.advance().span;
+                let span = expr.span.merge(qspan);
+                expr = Expr {
+                    kind: ExprKind::TryPropagate {
+                        expr: Box::new(expr),
+                    },
+                    span,
+                };
             } else {
                 break;
             }
         }
         Ok(expr)
+    }
+
+    fn desugar_interpolated_string(&mut self, raw: &str, span: Span) -> Result<Expr, ()> {
+        let chars: Vec<char> = raw.chars().collect();
+        let total = chars.len();
+        let mut parts: Vec<Expr> = Vec::new();
+        let mut buf = String::new();
+        let mut i = 0usize;
+        while i < total {
+            if i + 1 < total && chars[i] == '￥' && chars[i + 1] == '｛' {
+                let mut probe = i + 2;
+                let mut depth = 1i32;
+                let mut in_str = false;
+                while probe < total && depth > 0 {
+                    let c = chars[probe];
+                    if c == '"' {
+                        in_str = !in_str;
+                    } else if !in_str {
+                        if c == '｛' {
+                            depth += 1;
+                        } else if c == '｝' {
+                            depth -= 1;
+                        }
+                    }
+                    if depth > 0 {
+                        probe += 1;
+                    }
+                }
+                if depth == 0 {
+                    if !buf.is_empty() {
+                        parts.push(Expr {
+                            kind: ExprKind::String(std::mem::take(&mut buf)),
+                            span,
+                        });
+                    }
+                    let sub_src: String = chars[i + 2..probe].iter().collect();
+                    let sub_trim = sub_src.trim();
+                    if !sub_trim.is_empty() {
+                        let sub_tokens = match ling_lexer::tokenize(sub_trim) {
+                            Ok(t) => t,
+                            Err(ds) => {
+                                self.diagnostics.extend(ds);
+                                return Err(());
+                            }
+                        };
+                        let mut sub_parser = Parser::new(sub_tokens);
+                        let sub_expr = sub_parser.parse_expr()?;
+                        self.diagnostics.extend(sub_parser.diagnostics);
+                        parts.push(Expr {
+                            kind: ExprKind::Call {
+                                callee: "转文本".to_string(),
+                                args: vec![CallArg {
+                                    name: None,
+                                    value: sub_expr,
+                                    span,
+                                }],
+                                is_tool: false,
+                            },
+                            span,
+                        });
+                    }
+                    i = probe + 1;
+                    continue;
+                }
+            }
+            buf.push(chars[i]);
+            i += 1;
+        }
+        if !buf.is_empty() {
+            parts.push(Expr {
+                kind: ExprKind::String(buf),
+                span,
+            });
+        }
+        if parts.is_empty() {
+            return Ok(Expr {
+                kind: ExprKind::String(String::new()),
+                span,
+            });
+        }
+        let mut iter = parts.into_iter();
+        let mut acc = iter.next().unwrap();
+        for p in iter {
+            acc = Expr {
+                kind: ExprKind::Binary {
+                    op: BinOp::Add,
+                    left: Box::new(acc),
+                    right: Box::new(p),
+                },
+                span,
+            };
+        }
+        Ok(acc)
     }
 
     fn parse_primary(&mut self) -> Result<Expr, ()> {
@@ -2390,6 +2495,9 @@ impl Parser {
             TokenKind::String(s) => {
                 let s = s.clone();
                 self.advance();
+                if s.contains("￥｛") {
+                    return self.desugar_interpolated_string(&s, tok.span);
+                }
                 Ok(Expr {
                     kind: ExprKind::String(s),
                     span: tok.span,

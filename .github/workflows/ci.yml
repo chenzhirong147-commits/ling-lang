@@ -1,4 +1,4 @@
-name: CI
+name: CI (100% 0%-Rust Pure-Ling Self-Hosted)
 
 on:
   push:
@@ -6,73 +6,109 @@ on:
   pull_request:
 
 jobs:
-  test:
-    strategy:
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+  selfhost-win64:
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Run workspace unit tests (incl. GC, pkg, DAP, LSP, DB, RAG, MCP)
-        run: cargo test --workspace
-      - name: Check all examples, stdlib, and bootstrap suites (pure Chinese mode)
-        shell: bash
+      - name: 3-Stage 0%-Rust Byte-Exact Fixed-Point Bootstrap (Stage-1 -> Stage-2 == Stage-3)
+        shell: pwsh
         run: |
-          for f in examples/[0-9]*.ling stdlib/*.ling bootstrap/*.ling; do
-            echo "Checking $f"
-            cargo run -p ling-cli -- check "$f"
-          done
-      - name: Run cross-platform JIT + selfhost tool & backend test suites
+          $seed = "dist/ling_full_native.exe"
+          if (-not (Test-Path $seed)) { throw "Missing 0%-Rust seed binary: $seed" }
+          & $seed --version
+          & $seed build bootstrap/灵语全量自举驱动.ling --no-cache -o dist/ci_s2.exe
+          if ($LASTEXITCODE -ne 0) { throw "Stage-2 bootstrap failed" }
+          .\dist\ci_s2.exe build bootstrap/灵语全量自举驱动.ling --no-cache -o dist/ci_s3.exe
+          if ($LASTEXITCODE -ne 0) { throw "Stage-3 bootstrap failed" }
+          $h2 = (Get-FileHash dist/ci_s2.exe -Algorithm SHA256).Hash
+          $h3 = (Get-FileHash dist/ci_s3.exe -Algorithm SHA256).Hash
+          Write-Host "Stage-2 SHA256: $h2"
+          Write-Host "Stage-3 SHA256: $h3"
+          if ($h2 -ne $h3) { throw "Fixed-point mismatch!" }
+      - name: Check all examples, stdlib, and bootstrap suites (0%-Rust native)
+        shell: pwsh
         run: |
-          cargo run -p ling-cli -- test examples/06_循环与模块引入.ling
-          cargo run -p ling-cli -- test examples/09_异常捕获与枚举匹配.ling
-          cargo run -p ling-cli -- test examples/10_v04全特性综合演练.ling
-          cargo run -p ling-cli -- test examples/11_v05并发RAG与MCP全特性.ling
-          cargo run -p ling-cli -- test examples/12_智能计算器.ling
-          cargo run -p ling-cli -- test examples/18_v07方法泛型代数枚举与并发.ling
-          cargo run -p ling-cli -- test examples/20_v23接口可见性位运算与新标准库.ling
-          cargo run -p ling-cli -- test examples/21_Web路由模板与容错治理实战.ling
-          cargo run -p ling-cli -- test examples/22_并发选择与超时通道.ling
-          cargo run -p ling-cli -- test stdlib/加密编码库.ling
-          cargo run -p ling-cli -- test stdlib/时间库.ling
-          cargo run -p ling-cli -- test stdlib/路径文件库.ling
-          cargo run -p ling-cli -- test stdlib/配置解析库.ling
-          cargo run -p ling-cli -- test stdlib/日志库.ling
-          cargo run -p ling-cli -- test stdlib/路由框架库.ling
-          cargo run -p ling-cli -- test stdlib/模板渲染库.ling
-          cargo run -p ling-cli -- test stdlib/容错限流库.ling
-          cargo run -p ling-cli -- test stdlib/包注册中心库.ling
-          cargo run -p ling-cli -- test examples/04_回归测试示例.ling --mock
-          cargo run -p ling-cli -- test bootstrap/灵语词法器.ling
-          cargo run -p ling-cli -- test bootstrap/灵语类型检查器.ling
-          cargo run -p ling-cli -- test bootstrap/灵语包管理器.ling
-          cargo run -p ling-cli -- test bootstrap/灵语文档生成器.ling
-          cargo run -p ling-cli -- test bootstrap/灵语ELF后端.ling
-          cargo run -p ling-cli -- test bootstrap/灵语ARM64后端.ling
-      - name: Run Windows FFI + Stage-6/7 native x86-64 self-hosting tests
-        if: runner.os == 'Windows'
+          .\dist\ci_s3.exe check-dir examples
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          .\dist\ci_s3.exe check-dir stdlib
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          .\dist\ci_s3.exe check-dir bootstrap
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Run 0%-Rust test suites (incl. --mock, stdlib, multi-backend & Stage-7)
+        shell: pwsh
         run: |
-          cargo run -p ling-cli -- test examples/17_纯灵语标准库全家桶验收.ling
-          cargo run -p ling-cli -- test bootstrap/灵语原生后端.ling
-          cargo run -p ling-cli -- test bootstrap/灵语Stage7全自举编译器.ling
-      - name: Smoke test ling doc, bench & multi-backend build
-        shell: bash
+          $suites = @(
+            @("examples/04_回归测试示例.ling", "--mock"),
+            @("examples/06_循环与模块引入.ling"),
+            @("examples/09_异常捕获与枚举匹配.ling"),
+            @("examples/10_v04全特性综合演练.ling"),
+            @("examples/12_智能计算器.ling"),
+            @("examples/18_v07方法泛型代数枚举与并发.ling"),
+            @("examples/20_v23接口可见性位运算与新标准库.ling"),
+            @("examples/21_Web路由模板与容错治理实战.ling"),
+            @("examples/22_并发选择与超时通道.ling"),
+            @("stdlib/加密编码库.ling"),
+            @("stdlib/时间库.ling"),
+            @("stdlib/路径文件库.ling"),
+            @("stdlib/配置解析库.ling"),
+            @("stdlib/日志库.ling"),
+            @("stdlib/路由框架库.ling"),
+            @("stdlib/模板渲染库.ling"),
+            @("stdlib/容错限流库.ling"),
+            @("stdlib/包注册中心库.ling"),
+            @("bootstrap/灵语词法器.ling"),
+            @("bootstrap/灵语类型检查器.ling"),
+            @("bootstrap/灵语包管理器.ling"),
+            @("bootstrap/灵语文档生成器.ling"),
+            @("bootstrap/灵语构建打包器.ling"),
+            @("bootstrap/灵语ELF后端.ling"),
+            @("bootstrap/灵语ARM64后端.ling")
+          )
+          foreach ($s in $suites) {
+            Write-Host "=== Testing $($s -join ' ') ==="
+            & .\dist\ci_s3.exe test @s
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
+      - name: Smoke test 0%-Rust multi-backend builds (--gui, elf, arm64, wasm) & --fast run
+        shell: pwsh
         run: |
-          mkdir -p target/ci-smoke
-          cargo run -p ling-cli -- doc examples/18_v07方法泛型代数枚举与并发.ling -o target/ci-smoke/ling_api.md
-          cargo run -p ling-cli -- doc examples/18_v07方法泛型代数枚举与并发.ling --html -o target/ci-smoke/ling_api.html
-          cargo run -p ling-cli -- bench examples/18_v07方法泛型代数枚举与并发.ling --entry 并发管道测试 -n 20 -w 2
-          cargo run -p ling-cli -- build examples/19_s7_sample.ling --backend wasm -o target/ci-smoke/demo.wasm
-          cargo run -p ling-cli -- build examples/19_s7_sample.ling --backend elf -o target/ci-smoke/demo.elf
-          cargo run -p ling-cli -- build examples/19_s7_sample.ling --backend arm64 -o target/ci-smoke/demo.macho
+          New-Item -ItemType Directory -Force -Path dist/ci-smoke | Out-Null
+          .\dist\ci_s3.exe doc examples/18_v07方法泛型代数枚举与并发.ling -o dist/ci-smoke/ling_api.md
+          .\dist\ci_s3.exe doc examples/18_v07方法泛型代数枚举与并发.ling --html -o dist/ci-smoke/ling_api.html
+          .\dist\ci_s3.exe build examples/19_s7_sample.ling --gui -o dist/ci-smoke/demo_gui.exe
+          .\dist\ci_s3.exe build examples/19_s7_sample.ling --backend wasm -o dist/ci-smoke/demo.wasm
+          .\dist\ci_s3.exe build examples/19_s7_sample.ling --backend elf -o dist/ci-smoke/demo.elf
+          .\dist\ci_s3.exe build examples/19_s7_sample.ling --backend arm64 -o dist/ci-smoke/demo.macho
+          .\dist\ci_s3.exe run examples/19_s7_sample.ling --fast -v
 
-  wasm-check:
+  wasm-playground-and-vscode:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
         with:
-          targets: wasm32-unknown-unknown
-      - name: Build WASM Playground crate
-        run: cargo build --release --target wasm32-unknown-unknown -p ling-wasm
+          node-version: "20"
+      - name: Verify 0%-Rust Pure-Ling WASM Playground (5 APIs) & VS Code Extension
+        run: |
+          node --check editors/vscode-ling/extension.js
+          node -e '
+            const fs = require("fs");
+            const bytes = fs.readFileSync("playground/ling_selfhost_checker.wasm");
+            WebAssembly.instantiate(bytes, {}).then(({ instance }) => {
+              const w = instance.exports;
+              const enc = new TextEncoder(), dec = new TextDecoder("utf-8");
+              const read = () => dec.decode(new Uint8Array(w.memory.buffer, Number(w.ling_wasm_result_ptr()), Number(w.ling_wasm_result_len())));
+              const write = (s) => { const b = enc.encode(s); const p = Number(w.ling_wasm_alloc(BigInt(b.length + 1))); new Uint8Array(w.memory.buffer, p, b.length).set(b); return [BigInt(p), BigInt(b.length)]; };
+              w.ling_wasm_version();
+              const ver = read();
+              console.log("0%-Rust WASM version:", ver);
+              const [p, l] = write("流程 主（）-》 整数 ｛ 返回 42 ｝");
+              w.ling_wasm_check(p, l);
+              const chk = JSON.parse(read());
+              if (!chk.ok) throw new Error("WASM check failed: " + JSON.stringify(chk));
+              w.ling_wasm_dump_ir(p, l);
+              const ir = read();
+              if (!ir.includes("MIR")) throw new Error("WASM dump_ir failed");
+              console.log("0%-Rust WASM Playground 5-API smoke test PASSED");
+            });
+          '

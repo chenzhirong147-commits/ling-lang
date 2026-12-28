@@ -1605,6 +1605,80 @@ impl<'a> FuncBuilder<'a> {
                 });
                 dst
             }
+            ExprKind::TryPropagate { expr: inner } => {
+                let val = self.lower_expr(inner);
+                let dst = self.alloc_reg();
+                // 1. 若值为 无 -> 立即提前返回 无
+                let null_r = self.alloc_reg();
+                self.emit(MirInst::ConstNull { dst: null_r });
+                let is_null = self.alloc_reg();
+                self.emit(MirInst::Binary {
+                    dst: is_null,
+                    op: BinOp::Eq,
+                    left: val,
+                    right: null_r,
+                });
+                let null_ret_bb = self.new_block();
+                let non_null_bb = self.new_block();
+                self.terminate(Terminator::Branch {
+                    cond: is_null,
+                    then_bb: null_ret_bb,
+                    else_bb: non_null_bb,
+                });
+                self.switch_to(null_ret_bb);
+                self.terminate(Terminator::Return { value: val });
+
+                // 2. 若值为 失败(...) -> 立即提前返回 失败(...)
+                self.switch_to(non_null_bb);
+                let is_err = self.alloc_reg();
+                self.emit(MirInst::EnumIsVariant {
+                    dst: is_err,
+                    value: val,
+                    variant: "失败".to_string(),
+                });
+                let err_ret_bb = self.new_block();
+                let ok_check_bb = self.new_block();
+                self.terminate(Terminator::Branch {
+                    cond: is_err,
+                    then_bb: err_ret_bb,
+                    else_bb: ok_check_bb,
+                });
+                self.switch_to(err_ret_bb);
+                self.terminate(Terminator::Return { value: val });
+
+                // 3. 若值为 成功(v) -> 解包字段 0；否则透传原值
+                self.switch_to(ok_check_bb);
+                let is_ok = self.alloc_reg();
+                self.emit(MirInst::EnumIsVariant {
+                    dst: is_ok,
+                    value: val,
+                    variant: "成功".to_string(),
+                });
+                let unwrap_bb = self.new_block();
+                let pass_bb = self.new_block();
+                let merge_bb = self.new_block();
+                self.terminate(Terminator::Branch {
+                    cond: is_ok,
+                    then_bb: unwrap_bb,
+                    else_bb: pass_bb,
+                });
+                self.switch_to(unwrap_bb);
+                let payload = self.alloc_reg();
+                self.emit(MirInst::EnumField {
+                    dst: payload,
+                    value: val,
+                    index: 0,
+                });
+                self.emit(MirInst::Copy { dst, src: payload });
+                self.terminate(Terminator::Jump { target: merge_bb });
+
+                self.switch_to(pass_bb);
+                self.emit(MirInst::Copy { dst, src: val });
+                self.terminate(Terminator::Jump { target: merge_bb });
+
+                self.switch_to(merge_bb);
+                dst
+            }
             ExprKind::Range {
                 start,
                 end,

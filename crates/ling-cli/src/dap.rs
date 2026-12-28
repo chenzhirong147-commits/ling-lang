@@ -849,6 +849,15 @@ impl<'a, R: BufRead, W: Write> DapSession<'a, R, W> {
                     _ => LingVal::Null,
                 }
             }
+            ExprKind::TryPropagate { expr: inner } => {
+                let v = self.eval_expr(inner);
+                match v {
+                    LingVal::Enum { ref variant, ref fields, .. } if variant.as_ref() == "成功" => {
+                        fields.first().cloned().unwrap_or(LingVal::Null)
+                    }
+                    other => other,
+                }
+            }
             ExprKind::Index { target, index } => {
                 let tv = self.eval_expr(target);
                 let iv = self.eval_expr(index);

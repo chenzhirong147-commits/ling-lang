@@ -1,11 +1,16 @@
-# 灵语（Ling）v2.3
+# 灵语（Ling）v3.0（100% 0%-Rust 纯灵语全栈自举）
 
-> **专为中文开发者设计的纯中文强类型原生 AI 与通用编程语言（已完成 v2.3 全语言核心跃升、全栈自举对齐、增量编译缓存、包注册中心与 24 大跨平台标准库：接口 Trait + 可见性修饰 + 函数类型 + 匹配或模式与守卫 + 并发多路 `选择` 与 `限时接收` + 闭区间/幂/位运算/字节集 + 默认全栈 0%-Rust 自举编译器/LSP/DAP/多后端！）**  
+> **专为中文开发者设计的纯中文强类型原生 AI 与通用编程语言（已完成 v3.0 彻底去 Rust 全栈脱壳：单一 0%-Rust 原生 `ling` 主程序、33 项 `E20xx` 语义检查 100% 对齐、Stage-7 `WINDOWS_GUI/CONSOLE` 双子系统、纯 `.ling` `--mock`/`--trace`/`--stream`/`--cache`/`--cors` 运行时、跨平台 `--fast` 缓存直跑、纯灵语跨平台发行打包器、0%-Rust Playground 与自举种子链 CI/Release！）**  
 > 彻底纯中文语法（39 个精简中文关键字 + 125 个纯中文内置原语 + 24 个纯 `.ling` 自举标准库 + 零键盘切换）+ `接口`（Trait 与默认方法）+ `公开`/`私有` 模块与方法可见性 + 结构体/枚举方法（`实现` + `自身`）+ 泛型接口约束与代数枚举解构/守卫匹配 + 一等函数类型与闭包 + 原生多线程任务/`并行 遍历`/安全通道/多路复用 `选择` 与 `限时接收` + 精确根栈 Mark-Sweep & Arena GC + 跨函数异常栈展开 + 原生 AI `任务` + 增量编译缓存（`.ling_cache`）+ 私有/公共包注册中心（`ling registry serve` / `ling publish` / `ling search`）+ 真步进 DAP / 完整 IDE LSP（含 `documentSymbol` 层级大纲与 `signatureHelp` 实时签名提示）+ 跨平台 Win64 PE32+ / Linux ELF64 / macOS & Linux ARM64 / WebAssembly 1.0 原生后端。
 >
 > 📖 **完整学习文档**：[《灵语语法手册与学习指南》](docs/语法手册.md) · [0%-Rust 纯灵语全功能 WASM 在线编译器 Playground](playground/index.html)
 
-## 核心里程碑（v2.3.0）
+## 核心里程碑（v3.0.0 · 100% 0%-Rust 彻底脱壳）
+
+### -1. v3.0 100% 0%-Rust 全栈脱壳闭环
+- **全量语义检查与原生 GUI 子系统对齐**：[bootstrap/灵语类型检查器.ling](bootstrap/灵语类型检查器.ling) 补齐全部 33 项 `E20xx` 语义检查（`examples/` + `stdlib/` + `bootstrap/` 78 文件 0 错误吃狗粮通过）；[bootstrap/灵语Stage7全自举编译器.ling](bootstrap/灵语Stage7全自举编译器.ling) 新增 `--gui`（PE32+ `WINDOWS_GUI=2` 无黑框）与 `--console`（`CONSOLE=3`）子系统切换，彻底告别 `libling_rt.a` 与 `rust-lld`。
+- **纯 `.ling` AI 运行时全参数打通**：[bootstrap/灵语解释器.ling](bootstrap/灵语解释器.ling)、[bootstrap/灵语服务与CLI.ling](bootstrap/灵语服务与CLI.ling) 与 [bootstrap/灵语全量自举驱动.ling](bootstrap/灵语全量自举驱动.ling) 完整支持 `--mock`（结构化 Schema 确定性合成）、`--trace`、`--stream`、`--cache`、真实 Chunked SSE 与 `--cors`，以及跨平台 `--fast` 自动原生后端缓存直跑。
+- **单一 0%-Rust 主程序 + VS Code v3.0 + 纯 `.ling` 打包器 + 0%-Rust Playground/CI**：`ling` 直接由三阶段字节级不动点自举的 0%-Rust 原生驱动交付；VS Code 扩展（v3.0.0）直连 `ling lsp` / `ling debug`；[bootstrap/灵语构建打包器.ling](bootstrap/灵语构建打包器.ling) 跨平台组装统一发行包；Playground 移除 `ling_wasm.wasm` 残留，CI/Release 全面切至零 Rust 工具链的自举种子链。
 
 ### 0. v2.3 语言核心跃升与全栈自举 100% 对齐
 - **接口（Trait）与泛型约束**：支持 `接口 可评分 ｛ 函数 取分数（自身）-》 整数 ... ｝`（含默认方法继承）、`实现 接口 为 结构` 与泛型接口约束 `《项：可评分》`（编译期 E2040/E2041/E2042 精确校验）。

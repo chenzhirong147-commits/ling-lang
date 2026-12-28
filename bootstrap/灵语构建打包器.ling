@@ -1,35 +1,60 @@
 # ============================================================
-# 灵语（Ling）纯 .ling 构建与发行打包器（v2.0）
-# 替代 scripts/build-wasm.ps1 与 scripts/package-win64.ps1：
-#   1. 100% 纯 .ling RFC4648 Base64 编码器（支持任意二进制 .wasm 文件）
+# 灵语（Ling）纯 .ling 跨平台构建与发行打包器（v3.0 · 100% 0%-Rust）
+# 彻底替代 scripts/build-wasm.ps1 与 scripts/package-win64.ps1：
+#   1. 100% 纯 .ling 跨平台二进制读取（Win32 + Linux/macOS POSIX libc）与 RFC4648 Base64 编码
 #   2. 一键将 0%-Rust 纯灵语 WASM 打包为浏览器离线 JS Bundle
-#   3. 一键构建并装配发行版发布清单（含 0%-Rust 脱壳驱动、Playground、标准库与自举模块）
+#   3. 一键组装单一全能 0%-Rust 发行包（无 libling_rt.a / rust-lld / MinGW CRT 依赖）与发行清单
 # ============================================================
 
 函数 读取二进制文件字节（路径：文本）-》 整数【】 ｛
-    # GENERIC_READ=0x80000000(2147483648), FILE_SHARE_READ=1, OPEN_EXISTING=3
-    柄 ＝ 调动态库（“kernel32.dll”，“CreateFileW”，“整数”，【路径，2147483648，1，0，3，128，0】，【“宽文本”，“整数”，“整数”，“指针”，“整数”，“整数”，“指针”】）
-    若 柄 ＝＝ -1 、、 柄 ＝＝ 0 ｛
-        返回 【】
-    ｝
-    大小 ＝ 调动态库（“kernel32.dll”，“GetFileSize”，“整数”，【柄，0】，【“指针”，“指针”】）
-    若 大小 《＝ 0 ｛
+    若 加载动态库（“kernel32.dll”）！＝ 0 ｛
+        # Windows Win32: GENERIC_READ=0x80000000(2147483648), FILE_SHARE_READ=1, OPEN_EXISTING=3
+        柄 ＝ 调动态库（“kernel32.dll”，“CreateFileW”，“整数”，【路径，2147483648，1，0，3，128，0】，【“宽文本”，“整数”，“整数”，“指针”，“整数”，“整数”，“指针”】）
+        若 柄 ＝＝ -1 、、 柄 ＝＝ 0 ｛ 返回 【】 ｝
+        大小 ＝ 调动态库（“kernel32.dll”，“GetFileSize”，“整数”，【柄，0】，【“指针”，“指针”】）
+        若 大小 《＝ 0 ｛
+            调动态库（“kernel32.dll”，“CloseHandle”，“布尔”，【柄】，【“指针”】）
+            返回 【】
+        ｝
+        缓 ＝ 分配内存（大小 ＋ 16）
+        实槽 ＝ 分配内存（16）
+        调动态库（“kernel32.dll”，“ReadFile”，“布尔”，【柄，缓，大小，实槽，0】，【“指针”，“指针”，“整数”，“指针”，“指针”】）
         调动态库（“kernel32.dll”，“CloseHandle”，“布尔”，【柄】，【“指针”】）
+        果 ＝ 【】
+        位 ＝ 0
+        循环 位 《 大小 ｛
+            字 ＝ 读内存整数（缓，位，1）
+            若 字 《 0 ｛ 字 ＋＝ 256 ｝
+            追加（果，字）
+            位 ＋＝ 1
+        ｝
+        释放内存（实槽）
+        释放内存（缓）
+        返回 果
+    ｝
+    # Linux / macOS POSIX libc: fopen / fseek / ftell / fread / fclose
+    标库 ＝ “libc.so.6”
+    若 加载动态库（“libSystem.B.dylib”）！＝ 0 ｛ 标库 ＝ “libSystem.B.dylib” ｝
+    档柄 ＝ 调动态库（标库，“fopen”，“指针”，【路径，“rb”】，【“文本”，“文本”】）
+    若 档柄 ＝＝ 0 ｛ 返回 【】 ｝
+    调动态库（标库，“fseek”，“整数”，【档柄，0，2】，【“指针”，“整数”，“整数”】）
+    大小 ＝ 调动态库（标库，“ftell”，“整数”，【档柄】，【“指针”】）
+    调动态库（标库，“fseek”，“整数”，【档柄，0，0】，【“指针”，“整数”，“整数”】）
+    若 大小 《＝ 0 ｛
+        调动态库（标库，“fclose”，“整数”，【档柄】，【“指针”】）
         返回 【】
     ｝
     缓 ＝ 分配内存（大小 ＋ 16）
-    实槽 ＝ 分配内存（16）
-    调动态库（“kernel32.dll”，“ReadFile”，“布尔”，【柄，缓，大小，实槽，0】，【“指针”，“指针”，“整数”，“指针”，“指针”】）
-    调动态库（“kernel32.dll”，“CloseHandle”，“布尔”，【柄】，【“指针”】）
+    实读 ＝ 调动态库（标库，“fread”，“整数”，【缓，1，大小，档柄】，【“指针”，“整数”，“整数”，“指针”】）
+    调动态库（标库，“fclose”，“整数”，【档柄】，【“指针”】）
     果 ＝ 【】
     位 ＝ 0
-    循环 位 《 大小 ｛
+    循环 位 《 实读 ｛
         字 ＝ 读内存整数（缓，位，1）
         若 字 《 0 ｛ 字 ＋＝ 256 ｝
         追加（果，字）
         位 ＋＝ 1
     ｝
-    释放内存（实槽）
     释放内存（缓）
     返回 果
 ｝
@@ -79,20 +104,54 @@
     返回 “【纯灵语 WASM 打包成功】” ＋ js路径 ＋ “ (WASM=” ＋ 转文本（长度（字））＋ “ B, Base64=” ＋ 转文本（长度（编码））＋ “ B)”
 ｝
 
-函数 生成发行版清单（版本：文本 ＝ “2.3.0”，输出路径：文本 ＝ “dist/release_manifest.json”）-》 文本 ｛
+函数 生成发行版清单（版本：文本 ＝ “3.0.0”，输出路径：文本 ＝ “dist/release_manifest.json”，平台标识：文本 ＝ “win64”）-》 文本 ｛
     清单 ＝ 映射 ｛
         “name”：“ling-lang”，
         “version”：版本，
-        “selfhost_level”：“0%-Rust Full Native + 0%-Rust Pure-Ling WASM Playground”，
-        “backends”：“Win64 PE32+ / Linux x86-64 ELF64 / ARM64 macOS Mach-O / Linux AArch64 ELF64 / WebAssembly 1.0”，
+        “target”：平台标识，
+        “rust_dependency”：“0% (Pure Ling Self-Hosted Single Binary)”，
+        “selfhost_level”：“100% 0%-Rust Full Native CLI + 0%-Rust Pure-Ling WASM Playground”，
+        “backends”：“Win64 PE32+ (CONSOLE/WINDOWS_GUI) / Linux x86-64 ELF64 / ARM64 macOS Mach-O / Linux AArch64 ELF64 / WebAssembly 1.0”，
         “wasm_selfhost”：“playground/ling_selfhost_checker.wasm”，
-        “native_driver”：“dist/ling_native_s3.exe”，
-        “full_native_driver”：“dist/ling_full_native.exe”，
+        “native_cli”：“ling.exe”，
         “bootstrap_modules”：转文本（长度（列目录（“bootstrap”））），
         “stdlib_modules”：转文本（长度（列目录（“stdlib”）））
     ｝
     写文件（输出路径，序列化（清单））
     返回 “【纯灵语发行清单生成成功】” ＋ 输出路径
+｝
+
+函数 打包跨平台发行目录（版本：文本 ＝ “3.0.0”，平台标识：文本 ＝ “win64”，原生驱动路径：文本 ＝ “dist/ling_full_native.exe”）-》 文本 ｛
+    若 ！文件存在（原生驱动路径）｛
+        返回 “【打包失败】未找到 0%-Rust 原生驱动：” ＋ 原生驱动路径
+    ｝
+    包名 ＝ “ling-v” ＋ 版本 ＋ “-” ＋ 平台标识
+    目标目 ＝ “release/” ＋ 包名
+    是Win ＝ 加载动态库（“kernel32.dll”）！＝ 0
+    若 是Win ｛
+        win目 ＝ 替换（目标目，“/”，“\\”）
+        win驱 ＝ 替换（原生驱动路径，“/”，“\\”）
+        调动态库（“msvcrt.dll”，“system”，“整数”，【“cmd /c if exist "” ＋ win目 ＋ “" rmdir /s /q "” ＋ win目 ＋ “" & mkdir "” ＋ win目 ＋ “"”】，【“文本”】）
+        调动态库（“msvcrt.dll”，“system”，“整数”，【“cmd /c copy /y "” ＋ win驱 ＋ “" "” ＋ win目 ＋ “\\ling.exe" >nul”】，【“文本”】）
+        遍历 单档 在 【“README.md”，“LICENSE”，“.env.example”】｛
+            若 文件存在（单档）｛
+                调动态库（“msvcrt.dll”，“system”，“整数”，【“cmd /c copy /y "” ＋ 单档 ＋ “" "” ＋ win目 ＋ “\\” ＋ 单档 ＋ “" >nul”】，【“文本”】）
+            ｝
+        ｝
+        遍历 目录 在 【“stdlib”，“bootstrap”，“docs”，“examples”，“playground”】｛
+            若 长度（列目录（目录））》 0 ｛
+                调动态库（“msvcrt.dll”，“system”，“整数”，【“cmd /c xcopy /e /i /q /y "” ＋ 目录 ＋ “" "” ＋ win目 ＋ “\\” ＋ 目录 ＋ “" >nul”】，【“文本”】）
+            ｝
+        ｝
+    ｝ 否则 ｛
+        标库 ＝ “libc.so.6”
+        若 加载动态库（“libSystem.B.dylib”）！＝ 0 ｛ 标库 ＝ “libSystem.B.dylib” ｝
+        调动态库（标库，“system”，“整数”，【“rm -rf '” ＋ 目标目 ＋ “' && mkdir -p '” ＋ 目标目 ＋ “' && cp '” ＋ 原生驱动路径 ＋ “' '” ＋ 目标目 ＋ “/ling' && chmod +x '” ＋ 目标目 ＋ “/ling'”】，【“文本”】）
+        调动态库（标库，“system”，“整数”，【“cp -f README.md LICENSE .env.example '” ＋ 目标目 ＋ “/' 2>/dev/null || true”】，【“文本”】）
+        调动态库（标库，“system”，“整数”，【“cp -r stdlib bootstrap docs examples playground '” ＋ 目标目 ＋ “/'”】，【“文本”】）
+    ｝
+    生成发行版清单（版本，目标目 ＋ “/release_manifest.json”，平台标识）
+    返回 “【0%-Rust 纯灵语统一发行包组装成功】” ＋ 目标目
 ｝
 
 # ============================================================

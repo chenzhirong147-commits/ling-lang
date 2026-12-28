@@ -1682,6 +1682,7 @@ fn extract_root_ident(expr: &Expr) -> Option<&str> {
         ExprKind::Ident(n) => Some(n.as_str()),
         ExprKind::FieldAccess { object, .. }
         | ExprKind::OptionalFieldAccess { object, .. } => extract_root_ident(object),
+        ExprKind::TryPropagate { expr } => extract_root_ident(expr),
         ExprKind::Index { target, .. } => extract_root_ident(target),
         _ => None,
     }
@@ -1909,6 +1910,16 @@ fn infer_expr_with_consts(
                 }
             }
             InferredTy::Unknown
+        }
+        ExprKind::TryPropagate { expr: inner } => {
+            let inner_ty = infer_expr_with_consts(inner, env, const_names, info, diags);
+            match inner_ty {
+                InferredTy::Optional(t) => *t,
+                InferredTy::GenericInst { ref name, ref args } if name == "结果" && !args.is_empty() => {
+                    args[0].clone()
+                }
+                _ => InferredTy::Unknown,
+            }
         }
         ExprKind::OptionalFieldAccess { object, field } => {
             let obj_ty = infer_expr_with_consts(object, env, const_names, info, diags);

@@ -378,6 +378,45 @@ fn real_main() {
             }
             return;
         }
+        "lint" => {
+            let native_args: Vec<String> = args[1..].to_vec();
+            if let Some(res) = try_run_native_selfhost(&native_args) {
+                match res {
+                    Ok((code, out)) => {
+                        print_normalized_stdout(&out);
+                        if code != 0 {
+                            process::exit(code);
+                        }
+                        return;
+                    }
+                    Err(e) => {
+                        eprintln!("0%-Rust 静态审查失败: {}", e);
+                        process::exit(1);
+                    }
+                }
+            }
+            eprintln!("错误：未找到 0%-Rust 驱动 dist/ling_full_native.exe，请先执行自举构建。");
+            process::exit(1);
+        }
+        "watch" => {
+            let native_args: Vec<String> = args[1..].to_vec();
+            if let Some(res) = try_run_native_selfhost_stdio(&native_args) {
+                match res {
+                    Ok(code) => {
+                        if code != 0 {
+                            process::exit(code);
+                        }
+                        return;
+                    }
+                    Err(e) => {
+                        eprintln!("0%-Rust 热监听启动失败: {}", e);
+                        process::exit(1);
+                    }
+                }
+            }
+            eprintln!("错误：未找到 0%-Rust 驱动 dist/ling_full_native.exe，请先执行自举构建。");
+            process::exit(1);
+        }
         "search" => {
             if selfhost {
                 let native_args: Vec<String> = args[1..].to_vec();
@@ -1398,8 +1437,32 @@ fn real_main() {
         }
         "run" => {
             let opts = parse_run_opts(rest);
-            if explicit_selfhost {
+            if selfhost || opts.fast || opts.vm {
                 let mut native_args = vec!["run".to_string(), file_path.to_string()];
+                if opts.fast {
+                    native_args.push("--fast".to_string());
+                }
+                if opts.vm {
+                    native_args.push("--vm".to_string());
+                }
+                if opts.no_cache {
+                    native_args.push("--no-cache".to_string());
+                }
+                if opts.verbose {
+                    native_args.push("--verbose".to_string());
+                }
+                if opts.mock {
+                    native_args.push("--mock".to_string());
+                }
+                if opts.trace {
+                    native_args.push("--trace".to_string());
+                }
+                if opts.stream {
+                    native_args.push("--stream".to_string());
+                }
+                if opts.cache {
+                    native_args.push("--cache".to_string());
+                }
                 if let Some(ref e) = opts.entry {
                     native_args.push("--entry".to_string());
                     native_args.push(e.clone());
@@ -1408,7 +1471,21 @@ fn real_main() {
                     native_args.push("--arg".to_string());
                     native_args.push(a.clone());
                 }
-                if let Some(res) = try_run_native_selfhost(&native_args) {
+                if opts.fast {
+                    if let Some(res) = try_run_native_selfhost_stdio(&native_args) {
+                        match res {
+                            Ok(code) => {
+                                if code != 0 {
+                                    process::exit(code);
+                                }
+                                return;
+                            }
+                            Err(e) => {
+                                eprintln!("0%-Rust 缓存直跑失败，回退至解释执行: {}", e);
+                            }
+                        }
+                    }
+                } else if let Some(res) = try_run_native_selfhost(&native_args) {
                     match res {
                         Ok((code, out)) => {
                             print_normalized_stdout(&out);
@@ -1537,7 +1614,8 @@ fn real_main() {
             };
             let cache_entry_key = opts.entry.clone().unwrap_or_default();
             let cache_extra = format!("gui={:?}", opts.gui);
-            let build_cache_lookup = if !opts.no_cache {
+            let native_selfhost_available = selfhost && resolve_native_selfhost_driver().is_some();
+            let build_cache_lookup = if !opts.no_cache && !native_selfhost_available {
                 cache::prepare_build_cache(Path::new(file_path), cache_backend, &cache_entry_key, &cache_extra).ok()
             } else {
                 None
@@ -1651,6 +1729,12 @@ fn real_main() {
                     if !entry_arg.is_empty() {
                         native_args.push("--entry".to_string());
                         native_args.push(entry_arg.clone());
+                    }
+                    if let Some(is_gui) = opts.gui {
+                        native_args.push(if is_gui { "--gui".to_string() } else { "--console".to_string() });
+                    }
+                    if opts.no_cache {
+                        native_args.push("--no-cache".to_string());
                     }
                     if let Some(res) = try_run_native_selfhost(&native_args) {
                         match res {
@@ -1784,8 +1868,24 @@ fn real_main() {
         }
         "test" => {
             let opts = parse_run_opts(rest);
-            if explicit_selfhost {
-                if let Some(res) = try_run_native_selfhost(&["test".to_string(), file_path.to_string()]) {
+            if selfhost {
+                let mut native_args = vec!["test".to_string(), file_path.to_string()];
+                if opts.vm {
+                    native_args.push("--vm".to_string());
+                }
+                if opts.mock {
+                    native_args.push("--mock".to_string());
+                }
+                if opts.trace {
+                    native_args.push("--trace".to_string());
+                }
+                if opts.stream {
+                    native_args.push("--stream".to_string());
+                }
+                if opts.cache {
+                    native_args.push("--cache".to_string());
+                }
+                if let Some(res) = try_run_native_selfhost(&native_args) {
                     match res {
                         Ok((code, out)) => {
                             print_normalized_stdout(&out);
@@ -1908,6 +2008,10 @@ struct RunOpts {
     trace: bool,
     stream: bool,
     cache: bool,
+    fast: bool,
+    vm: bool,
+    no_cache: bool,
+    verbose: bool,
 }
 
 fn parse_run_opts(rest: &[String]) -> RunOpts {
@@ -1918,6 +2022,10 @@ fn parse_run_opts(rest: &[String]) -> RunOpts {
         trace: false,
         stream: false,
         cache: false,
+        fast: false,
+        vm: false,
+        no_cache: false,
+        verbose: false,
     };
     let mut i = 0;
     while i < rest.len() {
@@ -1926,6 +2034,10 @@ fn parse_run_opts(rest: &[String]) -> RunOpts {
             "--trace" => opts.trace = true,
             "--stream" => opts.stream = true,
             "--cache" => opts.cache = true,
+            "--fast" | "-f" => opts.fast = true,
+            "--vm" => opts.vm = true,
+            "--no-cache" => opts.no_cache = true,
+            "--verbose" | "-v" => opts.verbose = true,
             "--entry" => {
                 if i + 1 < rest.len() {
                     opts.entry = Some(rest[i + 1].clone());
@@ -2075,6 +2187,11 @@ fn resolve_native_selfhost_driver() -> Option<PathBuf> {
         "bootstrap/灵语文档生成器.ling",
         "bootstrap/灵语SDK生成器.ling",
         "bootstrap/灵语包管理器.ling",
+        "bootstrap/灵语增量缓存.ling",
+        "bootstrap/灵语包注册中心.ling",
+        "bootstrap/灵语字节码虚拟机.ling",
+        "bootstrap/灵语静态审查器.ling",
+        "bootstrap/灵语热监听.ling",
         "bootstrap/灵语解释器.ling",
         "bootstrap/灵语服务与CLI.ling",
         "bootstrap/灵语评测与压测.ling",

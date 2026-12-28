@@ -1,8 +1,8 @@
 {
   "name": "ling-lang",
   "displayName": "灵语 (Ling) AI 编程语言",
-  "description": "灵语 (.ling) v2.3 强类型中文原生 AI 与通用编程语言：接口/可见性/位运算/字节集 + 全栈自举跨平台 LSP/DAP + 0%-Rust 多后端 + 20 大标准库",
-  "version": "2.3.0",
+  "description": "灵语 (.ling) v3.0 100% 0%-Rust 纯中文强类型原生 AI 与通用编程语言：直连纯灵语原生 LSP/DAP + 五后端 + 24 大标准库",
+  "version": "3.0.0",
   "publisher": "ling-lang",
   "engines": { "vscode": "^1.75.0" },
   "categories": ["Programming Languages", "Debuggers", "Snippets", "Linters"],
@@ -176,17 +176,7 @@
         "ling.executablePath": {
           "type": "string",
           "default": "ling",
-          "description": "ling 编译器可执行文件路径（用于启动 ling lsp 语言服务器）"
-        },
-        "ling.useSelfhostLsp": {
-          "type": "boolean",
-          "default": true,
-          "description": "默认启用纯 .ling 自举 LSP 语言服务器（ling --selfhost lsp）"
-        },
-        "ling.useSelfhostDap": {
-          "type": "boolean",
-          "default": true,
-          "description": "默认启用纯 .ling 自举 DAP 调试器（ling --selfhost debug）"
+          "description": "0%-Rust 纯灵语原生编译器可执行文件路径（用于直连 ling lsp / ling debug）"
         }
       }
     },
