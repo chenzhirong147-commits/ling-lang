@@ -107,8 +107,9 @@ jobs:
           ./bootstrap/seed/ling_linux_x64 --version
           ./bootstrap/seed/ling_linux_x64 build bootstrap/灵语全量自举驱动.ling --no-cache -o dist/ci_s2 || {
             echo "=== LINUX CRASH DIAGNOSTIC ==="
+            ulimit -s || true
             sudo apt-get update -qq && sudo apt-get install -y -qq gdb >/dev/null 2>&1 || true
-            gdb -batch -ex "run build bootstrap/灵语全量自举驱动.ling --no-cache -o dist/ci_s2" -ex "info reg" -ex "x/8i \$rip" -ex "x/16gx \$rsp" -ex "bt 10" ./bootstrap/seed/ling_linux_x64 || true
+            gdb -batch -ex "run build bootstrap/灵语全量自举驱动.ling --no-cache -o dist/ci_s2" -ex "info reg" -ex "x/8i \$rip" -ex "x/32gx \$rbp" -ex "bt 20" ./bootstrap/seed/ling_linux_x64 || true
             exit 1
           }
           chmod +x dist/ci_s2
