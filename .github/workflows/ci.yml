@@ -70,8 +70,8 @@ jobs:
             @("stdlib/模板渲染库.ling"),
             @("stdlib/容错限流库.ling"),
             @("stdlib/包注册中心库.ling"),
-            @("bootstrap/灵语词法器.ling"),
-            @("bootstrap/灵语类型检查器.ling"),
+            @("bootstrap/灵语词法器.ling", "--native"),
+            @("bootstrap/灵语类型检查器.ling", "--native"),
             @("bootstrap/灵语包管理器.ling"),
             @("bootstrap/灵语文档生成器.ling"),
             @("bootstrap/灵语构建打包器.ling")
