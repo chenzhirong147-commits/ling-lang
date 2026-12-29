@@ -55,6 +55,8 @@ jobs:
             @("examples/27_双轨标点与安全JSON路径.ling", "--diff"),
             @("examples/28_跨平台AI全栈运行时.ling", "--diff"),
             @("examples/29_接口对象动态派发.ling", "--diff"),
+            @("examples/30_原生共享库导出.ling", "--diff"),
+            @("examples/31_堆栈回溯与布尔一致.ling", "--diff"),
             @("stdlib/智能体库.ling", "--diff"),
             @("apps/本地知识库助手/主程序.ling", "--diff"),
             @("bootstrap/灵语服务与CLI.ling", "--native", "-k", "CLI-6"),
@@ -62,6 +64,7 @@ jobs:
             @("bootstrap/灵语ELF后端.ling", "--native"),
             @("bootstrap/灵语ARM64后端.ling", "--native"),
             @("bootstrap/灵语WASM后端.ling", "--native"),
+            @("bootstrap/灵语原生库导出.ling", "--native"),
             @("stdlib/加密编码库.ling"),
             @("stdlib/时间库.ling"),
             @("stdlib/路径文件库.ling"),
@@ -95,6 +98,12 @@ jobs:
           .\dist\ci_s3.exe build examples/19_s7_sample.ling --backend elf-arm64 -o dist/ci-smoke/demo_arm64.elf
           .\dist\ci_s3.exe build bootstrap/灵语全量自举驱动.ling --backend elf64 --no-cache -o dist/ci-smoke/cross_linux_x64
           .\dist\ci_s3.exe build bootstrap/灵语全量自举驱动.ling --backend macho-arm64 --no-cache -o dist/ci-smoke/cross_macos_arm64
+          .\dist\ci_s3.exe build examples/30_原生共享库导出.ling --lib --no-cache -o dist/ci-smoke/ling_demo.dll
+          .\dist\ci_s3.exe build examples/30_原生共享库导出.ling --lib --backend elf64 --no-cache -o dist/ci-smoke/libling_demo.so
+          .\dist\ci_s3.exe build examples/30_原生共享库导出.ling --lib --backend macho-arm64 --no-cache -o dist/ci-smoke/libling_demo.dylib
+          .\dist\ci_s3.exe gen examples/30_原生共享库导出.ling --target python-ctypes --lib-name ling_demo -o dist/ci-smoke/ling_demo_bind.py
+          .\dist\ci_s3.exe gen examples/30_原生共享库导出.ling --target go-cgo --lib-name ling_demo -o dist/ci-smoke/ling_demo_bind.go
+          python -c "import sys; sys.path.insert(0, 'dist/ci-smoke'); import ling_demo_bind as b; lib = b.load('dist/ci-smoke/ling_demo.dll'); assert lib.abi_version()=='ling-c-abi-1.0' and lib.add_i64(19,23)==42 and abs(lib.circle_area(2.0)-12.566370614)<1e-6 and 'CI' in lib.greet_utf8('CI'); v = lib.vec2_add(b.Vec2(3.0, 4.0), b.Vec2(1.0, 2.0)); assert abs(v.x-4.0)<1e-9 and abs(v.y-6.0)<1e-9 and abs(lib.vec2_len_sq(b.Vec2(3.0, 4.0))-25.0)<1e-9"
           .\dist\ci_s3.exe run examples/19_s7_sample.ling --fast -v
 
   selfhost-linux-x64:
@@ -131,6 +140,8 @@ jobs:
           ./dist/ci_s3 test examples/27_双轨标点与安全JSON路径.ling --diff
           ./dist/ci_s3 test examples/28_跨平台AI全栈运行时.ling --diff
           ./dist/ci_s3 test examples/29_接口对象动态派发.ling --diff
+          ./dist/ci_s3 test examples/30_原生共享库导出.ling --diff
+          ./dist/ci_s3 test examples/31_堆栈回溯与布尔一致.ling --diff
           ./dist/ci_s3 test stdlib/智能体库.ling --diff
           ./dist/ci_s3 test apps/本地知识库助手/主程序.ling --diff
           ./dist/ci_s3 test stdlib/加密编码库.ling
@@ -145,6 +156,9 @@ jobs:
           chmod +x dist/kb_app_linux
           ./dist/kb_app_linux
           printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n{"jsonrpc":"2.0","method":"notifications/initialized"}\n{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}\n' | ./dist/ci_s3 serve apps/本地知识库助手/主程序.ling --mcp --stdio | grep -q '语义检索笔记'
+          ./dist/ci_s3 build examples/30_原生共享库导出.ling --lib --no-cache -o dist/libling_demo.so
+          test -f dist/libling_demo.h
+          python3 -c "import ctypes, os; l = ctypes.CDLL(os.path.abspath('dist/libling_demo.so')); l.ling_abi_version.restype=ctypes.c_char_p; l.add_i64.argtypes=[ctypes.c_int64,ctypes.c_int64]; l.add_i64.restype=ctypes.c_int64; l.circle_area.argtypes=[ctypes.c_double]; l.circle_area.restype=ctypes.c_double; l.weighted_score.argtypes=[ctypes.c_int64,ctypes.c_double,ctypes.c_int64,ctypes.c_double,ctypes.c_int64]; l.weighted_score.restype=ctypes.c_double; l.is_positive_even.argtypes=[ctypes.c_int64,ctypes.c_bool]; l.is_positive_even.restype=ctypes.c_bool; l.greet_utf8.argtypes=[ctypes.c_char_p]; l.greet_utf8.restype=ctypes.c_char_p; assert l.ling_abi_version()==b'ling-c-abi-1.0' and l.add_i64(19,23)==42 and abs(l.circle_area(2.0)-12.566370614)<1e-6 and abs(l.weighted_score(10,1.5,5,2.0,3)-43.0)<1e-6 and l.is_positive_even(8,True) is True and l.is_positive_even(-4,True) is False and 'Linux' in l.greet_utf8(b'Linux').decode('utf-8')"
 
   selfhost-macos-arm64:
     runs-on: macos-latest
@@ -180,6 +194,8 @@ jobs:
           ./dist/ci_s3 test examples/27_双轨标点与安全JSON路径.ling --diff
           ./dist/ci_s3 test examples/28_跨平台AI全栈运行时.ling --diff
           ./dist/ci_s3 test examples/29_接口对象动态派发.ling --diff
+          ./dist/ci_s3 test examples/30_原生共享库导出.ling --diff
+          ./dist/ci_s3 test examples/31_堆栈回溯与布尔一致.ling --diff
           ./dist/ci_s3 test stdlib/智能体库.ling --diff
           ./dist/ci_s3 test apps/本地知识库助手/主程序.ling --diff
           ./dist/ci_s3 test stdlib/加密编码库.ling
@@ -194,6 +210,9 @@ jobs:
           chmod +x dist/kb_app_macos
           ./dist/kb_app_macos
           printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n{"jsonrpc":"2.0","method":"notifications/initialized"}\n{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}\n' | ./dist/ci_s3 serve apps/本地知识库助手/主程序.ling --mcp --stdio | grep -q '语义检索笔记'
+          ./dist/ci_s3 build examples/30_原生共享库导出.ling --lib --no-cache -o dist/libling_demo.dylib
+          test -f dist/libling_demo.h
+          python3 -c "import ctypes, os; l = ctypes.CDLL(os.path.abspath('dist/libling_demo.dylib')); l.ling_abi_version.restype=ctypes.c_char_p; l.add_i64.argtypes=[ctypes.c_int64,ctypes.c_int64]; l.add_i64.restype=ctypes.c_int64; l.circle_area.argtypes=[ctypes.c_double]; l.circle_area.restype=ctypes.c_double; l.weighted_score.argtypes=[ctypes.c_int64,ctypes.c_double,ctypes.c_int64,ctypes.c_double,ctypes.c_int64]; l.weighted_score.restype=ctypes.c_double; l.is_positive_even.argtypes=[ctypes.c_int64,ctypes.c_bool]; l.is_positive_even.restype=ctypes.c_bool; l.greet_utf8.argtypes=[ctypes.c_char_p]; l.greet_utf8.restype=ctypes.c_char_p; assert l.ling_abi_version()==b'ling-c-abi-1.0' and l.add_i64(19,23)==42 and abs(l.circle_area(2.0)-12.566370614)<1e-6 and abs(l.weighted_score(10,1.5,5,2.0,3)-43.0)<1e-6 and l.is_positive_even(8,True) is True and l.is_positive_even(-4,True) is False and 'macOS' in l.greet_utf8(b'macOS').decode('utf-8')"
 
   wasm-playground-and-vscode:
     runs-on: ubuntu-latest

@@ -142,27 +142,30 @@ if ($Full -and -not $Failed) {
         "examples/27_双轨标点与安全JSON路径.ling",
         "examples/28_跨平台AI全栈运行时.ling",
         "examples/29_接口对象动态派发.ling",
+        "examples/30_原生共享库导出.ling",
+        "examples/31_堆栈回溯与布尔一致.ling",
         "stdlib/智能体库.ling",
         "apps/本地知识库助手/主程序.ling"
     )
-    Invoke-Step "tri-engine --diff (7 suites)" {
+    Invoke-Step "tri-engine --diff (9 suites)" {
         foreach ($s in $diffSuites) {
             & $ActiveExe test $s --diff --no-cache
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         }
     }
 
-    Invoke-Step "native backends (MIR/ARM64/ELF64/WASM)" {
-        foreach ($b in @("bootstrap/灵语中间表示.ling", "bootstrap/灵语ARM64后端.ling", "bootstrap/灵语ELF后端.ling", "bootstrap/灵语WASM后端.ling")) {
+    Invoke-Step "native backends (MIR/ARM64/ELF64/WASM/NativeLib)" {
+        foreach ($b in @("bootstrap/灵语中间表示.ling", "bootstrap/灵语ARM64后端.ling", "bootstrap/灵语ELF后端.ling", "bootstrap/灵语WASM后端.ling", "bootstrap/灵语原生库导出.ling")) {
             & $ActiveExe test $b -n
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         }
     }
 
-    Invoke-Step "toolchain (lexer/fmt/lint/MCP CLI-6)" {
+    Invoke-Step "toolchain (lexer/fmt/lint/pkg/MCP CLI-6)" {
         & $ActiveExe test bootstrap/灵语词法器.ling -n; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         & $ActiveExe test bootstrap/灵语格式化器.ling -n; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         & $ActiveExe test bootstrap/灵语静态审查器.ling; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        & $ActiveExe test bootstrap/灵语包管理器.ling -n; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         & $ActiveExe test bootstrap/灵语服务与CLI.ling -n -k CLI-6; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
 }

@@ -1,0 +1,87 @@
+# ============================================================
+# 示例 30：原生共享库导出（ling build --lib 生成 .dll / .so / .dylib + C .h 头文件）
+#          + 结构体 C ABI 零拷贝布局导出 + ling gen --target python-ctypes / go-cgo
+#
+# 构建与绑定生成：
+#   Windows: ling build examples/30_原生共享库导出.ling --lib -o dist/ling_demo.dll
+#   Linux:   ling build examples/30_原生共享库导出.ling --lib --backend elf64 -o dist/libling_demo.so
+#   macOS:   ling build examples/30_原生共享库导出.ling --lib --backend macho-arm64 -o dist/libling_demo.dylib
+#   Python:  ling gen examples/30_原生共享库导出.ling --target python-ctypes --lib-name ling_demo -o dist/ling_demo.py
+#   Go cgo:  ling gen examples/30_原生共享库导出.ling --target go-cgo --lib-name ling_demo -o dist/ling_demo.go
+# ============================================================
+
+### 二维浮点向量（导出为 C struct Vec2 { double x; double y; }，与灵语 8 字节槽二进制兼容）
+公开 结构 Vec2 ｛
+    x：小数
+    y：小数
+｝
+
+### 两数相加（int64_t C ABI）
+公开 函数 add_i64（a：整数，b：整数）-》 整数 ｛
+    返回 a ＋ b
+｝
+
+### 递归斐波那契数列计算（验证原生共享库栈帧与递归）
+公开 函数 fib_i64（n：整数）-》 整数 ｛
+    若 n 《＝ 1 ｛
+        返回 n
+    ｝
+    返回 fib_i64（n － 1）＋ fib_i64（n － 2）
+｝
+
+### 计算圆面积（double IEEE-754 XMM0 / D0 浮点 C ABI）
+公开 函数 circle_area（radius：小数）-》 小数 ｛
+    返回 3.141592653589793 × radius × radius
+｝
+
+### 混合参数（整数 + 小数 + 整数 + 小数 + 整数）验证多寄存器与栈参跨平台 C ABI 重排
+公开 函数 weighted_score（base：整数，weight：小数，bonus：整数，factor：小数，extra：整数）-》 小数 ｛
+    返回 （转小数（base）× weight ＋ 转小数（bonus））× factor ＋ 转小数（extra）
+｝
+
+### 向量相加（C struct Vec2* 零拷贝传参与返回）
+公开 函数 vec2_add（a：Vec2，b：Vec2）-》 Vec2 ｛
+    返回 Vec2 ｛ x：a。x ＋ b。x，y：a。y ＋ b。y ｝
+｝
+
+### 计算向量模长平方（const Vec2* -> double）
+公开 函数 vec2_len_sq（v：Vec2）-》 小数 ｛
+    返回 v。x × v。x ＋ v。y × v。y
+｝
+
+### 判定正偶数（bool 1 字节参数零扩展与返回值归一化）
+公开 函数 is_positive_even（n：整数，strict：布尔）-》 布尔 ｛
+    若 strict ＆＆ n 《＝ 0 ｛
+        返回 假
+    ｝
+    返回 （n ％ 2）＝＝ 0
+｝
+
+### 生成 UTF-8 中文问候语（通过 @export 为中文函数指定干净的 C 导出符号名）
+### @export greet_utf8
+公开 函数 生成问候语（姓名：文本）-》 文本 ｛
+    返回 “你好，” ＋ 姓名 ＋ “（来自灵语原生共享库）！”
+｝
+
+### 内部辅助函数（标记为私有，不会出现在导出符号表或 .h 头文件中）
+私有 函数 内部校验值（值：整数）-》 整数 ｛
+    返回 值 × 7 ＋ 1
+｝
+
+流程 主（）-》 整数 ｛
+    v1 ＝ Vec2 ｛ x：3.0，y：4.0 ｝
+    v2 ＝ Vec2 ｛ x：1.0，y：2.0 ｝
+    v3 ＝ vec2_add（v1，v2）
+    打印（“add_i64=” ＋ 转文本（add_i64（19，23）））
+    打印（“fib_i64=” ＋ 转文本（fib_i64（10）））
+    打印（“vec2=” ＋ 转文本（转整数（v3。x ＋ v3。y ＋ vec2_len_sq（v1））））
+    打印（“even=” ＋ 转文本（is_positive_even（8，真）））
+    打印（“greet=” ＋ 生成问候语（“世界”））
+    打印（“private=” ＋ 转文本（内部校验值（5）））
+    返回 0
+｝
+
+测试 “EX30-1. 共享库与结构体导出逻辑三引擎一致性验收” ｛
+    输入：add_i64（19，23）＋ fib_i64（10）＋ 转整数（vec2_len_sq（Vec2 ｛ x：3.0，y：4.0 ｝））
+    断言 结果 ＝＝ 122
+｝

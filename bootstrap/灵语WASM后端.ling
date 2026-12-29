@@ -609,6 +609,17 @@
 函数 ling_wasm_result_len（）-》 整数 ｛
     返回 内存读八（16）
 ｝
+
+函数 __wasm_bool_to_str（值：整数）-》 整数 ｛
+    若 值 ！＝ 0 ｛ 返回 “真” ｝
+    返回 “假”
+｝
+
+函数 __wasm_wasi_println（串：整数）-》 整数 ｛
+    长 ＝ __wasm_str_len（串）
+    内存写一（536，10）
+    返回 __wasm_wasi_write2（串，长，536，1）
+｝
 』
 ｝
 
@@ -888,7 +899,8 @@
     闭型基：整数，
     文本池：整数【】，
     文本偏移：映射《文本，整数》，
-    堆元：映射《文本，整数》
+    堆元：映射《文本，整数》，
+    启用WASI：布尔 ＝ 假
 ）-》 整数【】 ｛
     捕槽表 ＝ 映射 ｛｝
     位捕 ＝ 0
@@ -1454,11 +1466,59 @@
                     写W字节（体，16）
                     写ULEB128（体，函索表【“__wasm_gc_freed_count”】）
                     写W存局部（体，指。目的，局索表，捕槽表，暂槽A）
+                ｝ 否则 若 调名 ＝＝ “布转文” ＆＆ 长度（参）＝＝ 1 ｛
+                    写W操作数（体，参【0】，局索表，捕槽表，文本池，文本偏移，堆元）
+                    写W字节（体，16）
+                    写ULEB128（体，函索表【“__wasm_bool_to_str”】）
+                    写W存局部（体，指。目的，局索表，捕槽表，暂槽A）
                 ｝ 否则 若 调名 ＝＝ “转文本” ＆＆ 长度（参）＝＝ 1 ｛
                     写W操作数（体，参【0】，局索表，捕槽表，文本池，文本偏移，堆元）
-                    若 变型表【参【0】】！＝ “文本” ＆＆ ！开头是（参【0】，“\””）｛
+                    若 变型表【参【0】】＝＝ “布尔” ｛
+                        写W字节（体，16）
+                        写ULEB128（体，函索表【“__wasm_bool_to_str”】）
+                    ｝ 否则 若 变型表【参【0】】！＝ “文本” ＆＆ ！开头是（参【0】，“\””）｛
                         写W字节（体，16）
                         写ULEB128（体，函索表【“__wasm_int_to_str”】）
+                    ｝
+                    写W存局部（体，指。目的，局索表，捕槽表，暂槽A）
+                ｝ 否则 若 调名 ＝＝ “__wasm_wasi_write2” ＆＆ 长度（参）＝＝ 4 ｛
+                    若 启用WASI ｛
+                        写W字节（体，65）  写SLEB128（体，512）
+                        写W操作数（体，参【0】，局索表，捕槽表，文本池，文本偏移，堆元）
+                        写W字节（体，167）  写W字节（体，54）  写ULEB128（体，2）  写ULEB128（体，0）
+                        写W字节（体，65）  写SLEB128（体，516）
+                        写W操作数（体，参【1】，局索表，捕槽表，文本池，文本偏移，堆元）
+                        写W字节（体，167）  写W字节（体，54）  写ULEB128（体，2）  写ULEB128（体，0）
+                        写W字节（体，65）  写SLEB128（体，520）
+                        写W操作数（体，参【2】，局索表，捕槽表，文本池，文本偏移，堆元）
+                        写W字节（体，167）  写W字节（体，54）  写ULEB128（体，2）  写ULEB128（体，0）
+                        写W字节（体，65）  写SLEB128（体，524）
+                        写W操作数（体，参【3】，局索表，捕槽表，文本池，文本偏移，堆元）
+                        写W字节（体，167）  写W字节（体，54）  写ULEB128（体，2）  写ULEB128（体，0）
+                        写W字节（体，65）  写SLEB128（体，1）
+                        写W字节（体，65）  写SLEB128（体，512）
+                        写W字节（体，65）  写SLEB128（体，2）
+                        写W字节（体，65）  写SLEB128（体，528）
+                        写W字节（体，16）  写ULEB128（体，0）
+                        写W字节（体，172）
+                    ｝ 否则 ｛
+                        写W字节（体，66）  写SLEB128（体，0）
+                    ｝
+                    写W存局部（体，指。目的，局索表，捕槽表，暂槽A）
+                ｝ 否则 若 调名 ＝＝ “打印” ＆＆ 长度（参）＝＝ 1 ｛
+                    若 启用WASI ＆＆ 函索表【“__wasm_wasi_println”】！＝ 无 ｛
+                        写W操作数（体，参【0】，局索表，捕槽表，文本池，文本偏移，堆元）
+                        若 变型表【参【0】】＝＝ “布尔” ＆＆ 函索表【“__wasm_bool_to_str”】！＝ 无 ｛
+                            写W字节（体，16）
+                            写ULEB128（体，函索表【“__wasm_bool_to_str”】）
+                        ｝ 否则 若 变型表【参【0】】！＝ “文本” ＆＆ ！开头是（参【0】，“\””）＆＆ 函索表【“__wasm_int_to_str”】！＝ 无 ｛
+                            写W字节（体，16）
+                            写ULEB128（体，函索表【“__wasm_int_to_str”】）
+                        ｝
+                        写W字节（体，16）
+                        写ULEB128（体，函索表【“__wasm_wasi_println”】）
+                    ｝ 否则 ｛
+                        写W字节（体，66）  写SLEB128（体，0）
                     ｝
                     写W存局部（体，指。目的，局索表，捕槽表，暂槽A）
                 ｝ 否则 若 调名 ＝＝ “切片” ＆＆ 长度（参）＝＝ 3 ｛
@@ -1523,14 +1583,38 @@
     返回 体
 ｝
 
-函数 编译为WASM模块（源码：文本）-》 WASM编译结果 ｛
+函数 编译为WASM模块带选项（
+    源码：文本，
+    保留根表：文本【】＝ 【】，
+    别名表：映射《文本，文本》 ＝ 映射 ｛｝，
+    启用WASI：布尔 ＝ 假，
+    入口名：文本 ＝ “”，
+    基准目录：文本 ＝ “.”
+）-》 WASM编译结果 ｛
     全源 ＝ 源码
     若 ！包含（源码，“[NO_WASM_PRELUDE]”）｛
         全源 ＝ WASM运行时源码（）＋ “\n” ＋ 源码
     ｝
-    模 ＝ 降级并优化源码（全源，真，“.”）
+    实根 ＝ 保留根表
+    实前 ＝ “”
+    若 长度（实根）》 0 ｛
+        实前 ＝ “__wasm_”
+    ｝ 否则 若 启用WASI ｛
+        实前 ＝ “__wasm_”
+        若 入口名 ！＝ “” ｛
+            实根 ＝ 【入口名】
+        ｝
+    ｝
+    模 ＝ 降级并优化源码（全源，真，基准目录，实根，实前）
     若 ！模。成功 ｛
         返回 WASM编译结果 ｛ 成功：假，字节表：【】，函数数：0，导出名表：【】，错误：模。错误 ｝
+    ｝
+
+    导偏 ＝ 0
+    型偏 ＝ 0
+    若 启用WASI ｛
+        导偏 ＝ 1
+        型偏 ＝ 2
     ｝
 
     函表 ＝ 模。函数表
@@ -1538,10 +1622,14 @@
     函索表 ＝ 映射 ｛｝
     位 ＝ 0
     循环 位 《 函总数 ｛
-        函索表【函表【位】。名称】＝ 位
+        函索表【函表【位】。名称】＝ 位 ＋ 导偏
         位 ＋＝ 1
     ｝
-    闭型基 ＝ 函总数
+    闭型基 ＝ 型偏 ＋ 函总数
+
+    目标入 ＝ 入口名
+    若 目标入 ＝＝ “” ｛ 目标入 ＝ 模。入口名 ｝
+    有起点 ＝ 启用WASI ＆＆ 目标入 ！＝ “” ＆＆ 函索表【目标入】！＝ 无
 
     # 先编码所有函数体，收集 Data Section UTF-8 静态文本池
     文本池 ＝ 【】
@@ -1549,15 +1637,23 @@
     堆元 ＝ 映射 ｛ “文本总长”：0 ｝
     函数体表 ＝ 【】
     遍历 函 在 模。函数表 ｛
-        追加（函数体表，编码单MIR函数为WASM体（模，函，函索表，闭型基，文本池，文本偏移，堆元））
+        追加（函数体表，编码单MIR函数为WASM体（模，函，函索表，闭型基，文本池，文本偏移，堆元，启用WASI））
     ｝
 
     # Header: \0asm + version 1
     流 ＝ 【0，97，115，109，1，0，0，0】
 
-    # 1. Type Section (id=1): 函总数 个函数签名 + 4 个闭包间接调用签名 (1..4 参)
+    # 1. Type Section (id=1)
     型荷 ＝ 【】
-    写ULEB128（型荷，函总数 ＋ 4）
+    写ULEB128（型荷，型偏 ＋ 函总数 ＋ 4）
+    若 启用WASI ｛
+        # type 0: (i32,i32,i32,i32) -> i32 (wasi_snapshot_preview1.fd_write)
+        写W字节（型荷，96）  写ULEB128（型荷，4）
+        写W字节（型荷，127）  写W字节（型荷，127）  写W字节（型荷，127）  写W字节（型荷，127）
+        写ULEB128（型荷，1）  写W字节（型荷，127）
+        # type 1: () -> () (_start)
+        写W字节（型荷，96）  写ULEB128（型荷，0）  写ULEB128（型荷，0）
+    ｝
     遍历 函 在 模。函数表 ｛
         写W字节（型荷，96）
         写ULEB128（型荷，长度（函。参数名））
@@ -1585,22 +1681,38 @@
     ｝
     写W段（流，1，型荷）
 
+    # 1.5 Import Section (id=2): WASI Preview 1 fd_write
+    若 启用WASI ｛
+        入荷 ＝ 【】
+        写ULEB128（入荷，1）
+        写W文本（入荷，“wasi_snapshot_preview1”）
+        写W文本（入荷，“fd_write”）
+        写W字节（入荷，0）
+        写ULEB128（入荷，0）
+        写W段（流，2，入荷）
+    ｝
+
     # 2. Function Section (id=3)
+    定函总 ＝ 函总数
+    若 有起点 ｛ 定函总 ＋＝ 1 ｝
     函荷 ＝ 【】
-    写ULEB128（函荷，函总数）
+    写ULEB128（函荷，定函总）
     位 ＝ 0
     循环 位 《 函总数 ｛
-        写ULEB128（函荷，位）
+        写ULEB128（函荷，型偏 ＋ 位）
         位 ＋＝ 1
+    ｝
+    若 有起点 ｛
+        写ULEB128（函荷，1）
     ｝
     写W段（流，3，函荷）
 
-    # 3. Table Section (id=4): funcref (0x70 = 112), min = 函总数
+    # 3. Table Section (id=4): funcref (0x70 = 112), min = 导偏 + 函总数
     表荷 ＝ 【】
     写ULEB128（表荷，1）
     写W字节（表荷，112）
     写W字节（表荷，0）
-    写ULEB128（表荷，函总数）
+    写ULEB128（表荷，导偏 ＋ 函总数）
     写W段（流，4，表荷）
 
     # 4. Memory Section (id=5): 128 页 (8MB) 线性内存
@@ -1613,31 +1725,72 @@
     # 5. Export Section (id=7)
     导项 ＝ 【】
     导名 ＝ 【】
+    已导 ＝ 映射 ｛｝
     项存 ＝ 【】
     写W文本（项存，“memory”）
     写W字节（项存，2）
     写ULEB128（项存，0）
     追加（导项，项存）
     追加（导名，“memory”）
+    已导【“memory”】＝ 真
 
-    位 ＝ 0
-    循环 位 《 函总数 ｛
-        名 ＝ 函表【位】。名称
-        项 ＝ 【】
-        写W文本（项，名）
-        写W字节（项，0）
-        写ULEB128（项，位）
-        追加（导项，项）
-        追加（导名，名）
-        若 名 ＝＝ “主” ＆＆ 函索表【“main”】＝＝ 无 ｛
-            项主 ＝ 【】
-            写W文本（项主，“main”）
-            写W字节（项主，0）
-            写ULEB128（项主，位）
-            追加（导项，项主）
-            追加（导名，“main”）
+    若 有起点 ｛
+        项起 ＝ 【】
+        写W文本（项起，“_start”）
+        写W字节（项起，0）
+        写ULEB128（项起，导偏 ＋ 函总数）
+        追加（导项，项起）
+        追加（导名，“_start”）
+        已导【“_start”】＝ 真
+    ｝
+
+    别键 ＝ 排序（所有键（别名表））
+    若 长度（别键）》 0 ｛
+        遍历 原名 在 别键 ｛
+            导 ＝ 别名表【原名】
+            若 函索表【原名】！＝ 无 ＆＆ 已导【导】＝＝ 无 ｛
+                项 ＝ 【】
+                写W文本（项，导）
+                写W字节（项，0）
+                写ULEB128（项，函索表【原名】）
+                追加（导项，项）
+                追加（导名，导）
+                已导【导】＝ 真
+            ｝
         ｝
-        位 ＋＝ 1
+        若 函索表【“ling_wasm_alloc”】！＝ 无 ＆＆ 已导【“ling_wasm_alloc”】＝＝ 无 ｛
+            项配 ＝ 【】
+            写W文本（项配，“ling_wasm_alloc”）
+            写W字节（项配，0）
+            写ULEB128（项配，函索表【“ling_wasm_alloc”】）
+            追加（导项，项配）
+            追加（导名，“ling_wasm_alloc”）
+            已导【“ling_wasm_alloc”】＝ 真
+        ｝
+    ｝ 否则 ｛
+        位 ＝ 0
+        循环 位 《 函总数 ｛
+            名 ＝ 函表【位】。名称
+            若 已导【名】＝＝ 无 ｛
+                项 ＝ 【】
+                写W文本（项，名）
+                写W字节（项，0）
+                写ULEB128（项，位 ＋ 导偏）
+                追加（导项，项）
+                追加（导名，名）
+                已导【名】＝ 真
+            ｝
+            若 名 ＝＝ “主” ＆＆ 函索表【“main”】＝＝ 无 ＆＆ 已导【“main”】＝＝ 无 ｛
+                项主 ＝ 【】
+                写W文本（项主，“main”）
+                写W字节（项主，0）
+                写ULEB128（项主，位 ＋ 导偏）
+                追加（导项，项主）
+                追加（导名，“main”）
+                已导【“main”】＝ 真
+            ｝
+            位 ＋＝ 1
+        ｝
     ｝
     导荷 ＝ 【】
     写ULEB128（导荷，长度（导项））
@@ -1646,27 +1799,35 @@
     ｝
     写W段（流，7，导荷）
 
-    # 6. Element Section (id=9): 填充函数表 0..函总数-1 供闭包 call_indirect
+    # 6. Element Section (id=9): 填充函数表 导偏..导偏+函总数-1 供闭包 call_indirect
     元荷 ＝ 【】
     写ULEB128（元荷，1）
     写ULEB128（元荷，0）
     写W字节（元荷，65）
-    写SLEB128（元荷，0）
+    写SLEB128（元荷，导偏）
     写W字节（元荷，11）
     写ULEB128（元荷，函总数）
     位 ＝ 0
     循环 位 《 函总数 ｛
-        写ULEB128（元荷，位）
+        写ULEB128（元荷，位 ＋ 导偏）
         位 ＋＝ 1
     ｝
     写W段（流，9，元荷）
 
     # 7. Code Section (id=10)
     码荷 ＝ 【】
-    写ULEB128（码荷，函总数）
+    写ULEB128（码荷，定函总）
     遍历 体 在 函数体表 ｛
         写ULEB128（码荷，长度（体））
         写W字节表（码荷，体）
+    ｝
+    若 有起点 ｛
+        起体 ＝ 【0，16】
+        写ULEB128（起体，函索表【目标入】）
+        写W字节（起体，26）
+        写W字节（起体，11）
+        写ULEB128（码荷，长度（起体））
+        写W字节表（码荷，起体）
     ｝
     写W段（流，10，码荷）
 
@@ -1686,14 +1847,17 @@
     返回 WASM编译结果 ｛
         成功：真，
         字节表：流，
-        函数数：函总数，
+        函数数：定函总 ＋ 导偏，
         导出名表：导名，
         错误：“”
     ｝
 ｝
 
-函数 写出WASM文件（源码：文本，输出路径：文本）-》 文本 ｛
-    果 ＝ 编译为WASM模块（源码）
+函数 编译为WASM模块（源码：文本）-》 WASM编译结果 ｛
+    返回 编译为WASM模块带选项（源码，【】，映射 ｛｝，假，“”，“.”）
+｝
+
+函数 落盘WASM字节表（果：WASM编译结果，输出路径：文本，标签：文本 ＝ “WASM 1.0 二进制模块”）-》 文本 ｛
     若 ！果。成功 ｛
         返回 “【WASM 生成失败】” ＋ 果。错误
     ｝
@@ -1727,11 +1891,30 @@
         调动态库（标库，“fclose”，“整数”，【档柄】，【“指针”】）
     ｝
     释放内存（缓）
-    返回 “【WASM 1.0 二进制模块生成成功】” ＋ 输出路径 ＋ “ | 大小=” ＋ 转文本（总长）＋ “ 字节 | 函数=” ＋ 转文本（果。函数数）
+    返回 “【” ＋ 标签 ＋ “生成成功】” ＋ 输出路径 ＋ “ | 大小=” ＋ 转文本（总长）＋ “ 字节 | 函数=” ＋ 转文本（果。函数数）＋ “ | 导出=” ＋ 转文本（长度（果。导出名表））
+｝
+
+函数 写出WASM文件（源码：文本，输出路径：文本）-》 文本 ｛
+    果 ＝ 编译为WASM模块（源码）
+    返回 落盘WASM字节表（果，输出路径，“WASM 1.0 二进制模块”）
+｝
+
+函数 写出WASI文件（源码：文本，输出路径：文本，入口名：文本 ＝ “”，基准目录：文本 ＝ “.”）-》 文本 ｛
+    果 ＝ 编译为WASM模块带选项（源码，【】，映射 ｛｝，真，入口名，基准目录）
+    返回 落盘WASM字节表（果，输出路径，“WASI Preview 1 二进制模块”）
+｝
+
+函数 写出WASM共享库文件（源码：文本，输出路径：文本，保留根表：文本【】，别名表：映射《文本，文本》，基准目录：文本 ＝ “.”）-》 文本 ｛
+    果 ＝ 编译为WASM模块带选项（源码，保留根表，别名表，假，“”，基准目录）
+    返回 落盘WASM字节表（果，输出路径，“WASM 1.0 共享库模块 (.wasm)”）
 ｝
 
 流程 写出WASM文件CLI（源码：文本，输出路径：文本）-》 文本 ｛
     返回 写出WASM文件（源码，输出路径）
+｝
+
+流程 写出WASI文件CLI（源码：文本，输出路径：文本，入口名：文本 ＝ “”，基准目录：文本 ＝ “.”）-》 文本 ｛
+    返回 写出WASI文件（源码，输出路径，入口名，基准目录）
 ｝
 
 # ============================================================
@@ -2011,7 +2194,7 @@
 # 2. 版本导出
 # ------------------------------------------------------------
 函数 ling_wasm_version（）-》 整数 ｛
-    串 ＝ “3.1.0-pure-ling-wasm”
+    串 ＝ “3.4.0-pure-ling-wasm”
     返回 __wasm_set_result（串，__wasm_str_len（串））
 ｝
 
@@ -2372,31 +2555,22 @@
             位 ＋＝ 4
             继续
         ｝
-        # 严格拦截英文标点 E0010
-        若 字 ＝＝ 40 、、 字 ＝＝ 41 、、 字 ＝＝ 123 、、 字 ＝＝ 125 、、 字 ＝＝ 91 、、 字 ＝＝ 93 、、 字 ＝＝ 44 、、 字 ＝＝ 58 、、 字 ＝＝ 59 、、 字 ＝＝ 61 、、 字 ＝＝ 34 ｛
-            列号 ＝ 位 － 行起 ＋ 1
-            若 内存读八（诊列）《 12 ｛
-                提示 ＝ “纯中文模式不支持英文标点 '”
-                单 ＝ __copy_slice（源针，位，位 ＋ 1）
-                讯 ＝ __wasm_str_concat（__wasm_str_concat（提示，单），“'，请使用对应中文全角标点（或点击一键整理纯中文）”）
-                __push_diag（诊列，“E0010”，行，列号，讯）
-            ｝
-            若 字 ＝＝ 34 ｛ 在串 ＝ 3 ｝
-            若 字 ＝＝ 123 ｛ 花深 ＋＝ 1 ｝
-            若 字 ＝＝ 125 ｛ 花深 －＝ 1 ｝
-            若 字 ＝＝ 40 ｛ 圆深 ＋＝ 1 ｝
-            若 字 ＝＝ 41 ｛ 圆深 －＝ 1 ｝
-            若 字 ＝＝ 91 ｛ 方深 ＋＝ 1 ｝
-            若 字 ＝＝ 93 ｛ 方深 －＝ 1 ｝
-            位 ＋＝ 1
+        # v3.2+ 双轨标点兼容：原生支持英文标点与 -> 箭头（不再误报旧版 E0010）
+        若 字 ＝＝ 45 ＆＆ 位 ＋ 1 《 源长 ＆＆ 内存读一（源针 ＋ 位 ＋ 1）＝＝ 62 ｛
+            词数 ＋＝ 1
+            位 ＋＝ 2
             继续
         ｝
-        # 拦截 `->`
-        若 字 ＝＝ 45 ＆＆ 位 ＋ 1 《 源长 ＆＆ 内存读一（源针 ＋ 位 ＋ 1）＝＝ 62 ｛
-            若 内存读八（诊列）《 12 ｛
-                __push_diag（诊列，“E0010”，行，位 － 行起 ＋ 1，“纯中文模式不支持英文箭头 '->'，请使用 '-》'”）
-            ｝
-            位 ＋＝ 2
+        若 字 ＝＝ 34 ｛ 在串 ＝ 3  词数 ＋＝ 1  位 ＋＝ 1  继续 ｝
+        若 字 ＝＝ 123 ｛ 花深 ＋＝ 1  词数 ＋＝ 1  位 ＋＝ 1  继续 ｝
+        若 字 ＝＝ 125 ｛ 花深 －＝ 1  词数 ＋＝ 1  位 ＋＝ 1  继续 ｝
+        若 字 ＝＝ 40 ｛ 圆深 ＋＝ 1  词数 ＋＝ 1  位 ＋＝ 1  继续 ｝
+        若 字 ＝＝ 41 ｛ 圆深 －＝ 1  词数 ＋＝ 1  位 ＋＝ 1  继续 ｝
+        若 字 ＝＝ 91 ｛ 方深 ＋＝ 1  词数 ＋＝ 1  位 ＋＝ 1  继续 ｝
+        若 字 ＝＝ 93 ｛ 方深 －＝ 1  词数 ＋＝ 1  位 ＋＝ 1  继续 ｝
+        若 字 ＝＝ 44 、、 字 ＝＝ 58 、、 字 ＝＝ 59 、、 字 ＝＝ 61 ｛
+            词数 ＋＝ 1
+            位 ＋＝ 1
             继续
         ｝
         # 中文括号计数
@@ -3285,9 +3459,12 @@ const fs = require('fs');
   const j2 = JSON.parse(readR());
   const codes2 = j2.diagnostics.map(d => d.code).join(',');
 
-  // 3. Formatter ASCII -> Pure Chinese
+  // 3. Dual-track ASCII punctuation check (v3.2+ no E0010) + Formatter ASCII -> Pure Chinese
   const asciiSrc = '流程 试(值: 整数) -> 整数 {\n  返回 值 + 1\n}';
   const s3 = writeS(asciiSrc);
+  const okAscii = ex.ling_wasm_check(s3.p, s3.l);
+  const jAscii = JSON.parse(readR());
+  const asciiNoE0010 = (jAscii.diagnostics || []).every(d => d.code !== 'E0010');
   ex.ling_wasm_fmt(s3.p, s3.l);
   const fmtOut = readR();
 
@@ -3301,6 +3478,7 @@ const fs = require('fs');
     valid, ver, ok1: Number(ok1), structs: j1.summary.structs, flows: j1.summary.flows,
     irOk: Number(irOk), hasMir: irTxt.includes('0%-Rust'),
     ok2: Number(ok2), codes2,
+    okAscii: Number(okAscii), asciiNoE0010,
     fmtOk: fmtOut.includes('（值： 整数） -》 整数 ｛') || (fmtOut.includes('（') && fmtOut.includes('-》') && fmtOut.includes('｛')),
     sapOk: Number(sapOk), sapStruct: sapJ.struct_name, sapCat: sapJ.value && sapJ.value['分类'],
     sapScore: sapJ.value && sapJ.value['情绪分'], sapThink: sapJ.thinking, sapWarns: (sapJ.warnings || []).length
@@ -3315,14 +3493,16 @@ const fs = require('fs');
     返回 读文件（“dist/verify_wasm_v4.out”）
 ｝
 
-测试 “WASM-4. v2.0 0%-Rust 纯灵语全功能游乐场 WASM：check(E0010/E2020/E2029) + MIR + 纯中文格式化 + SAP五阶段容错！” ｛
+测试 “WASM-4. v3.4 0%-Rust 纯灵语游乐场 WASM：双轨标点兼容 + check(E2020/E2029) + MIR + 格式化 + SAP五阶段容错！” ｛
     输入：验收WASM全功能纯灵语游乐场引擎（）
     断言 包含（结果，“\"valid\":true”）
-    断言 包含（结果，“3.1.0-pure-ling-wasm”）
+    断言 包含（结果，“3.4.0-pure-ling-wasm”）
     断言 包含（结果，“\"ok1\":1”）
     断言 包含（结果，“\"hasMir\":true”）
     断言 包含（结果，“E2020”）
     断言 包含（结果，“E2029”）
+    断言 包含（结果，“\"okAscii\":1”）
+    断言 包含（结果，“\"asciiNoE0010\":true”）
     断言 包含（结果，“\"fmtOk\":true”）
     断言 包含（结果，“\"sapOk\":1”）
     断言 包含（结果，“\"sapCat\":\"退款\"”）
@@ -3625,4 +3805,99 @@ const fs = require('fs');
     断言 包含（结果，“\"r2_val\":\"面积＝12.0\"”）
     断言 包含（结果，“\"r3_pass\":true”）
     断言 包含（结果，“\"r4_guarded\":true”）
+｝
+
+函数 验收WASI通用程序与WASM共享库（）-》 文本 ｛
+    wasi源 ＝ 『
+    函数 阶乘（数：整数）-》 整数 ｛
+        若 数 《＝ 1 ｛ 返回 1 ｝
+        返回 数 × 阶乘（数 － 1）
+    ｝
+    流程 主（）-》 整数 ｛
+        打印（“灵语WASI通用实跑”）
+        打印（阶乘（6））
+        打印（真）
+        返回 0
+    ｝
+    』
+    生1 ＝ 写出WASI文件（wasi源，“dist/test_wasi_gen.wasm”，“主”，“.”）
+    若 ！包含（生1，“生成成功”）｛ 返回 “WASI_GEN_FAIL:” ＋ 生1 ｝
+
+    lib源 ＝ 『
+    函数 未用死函数（甲：整数）-》 整数 ｛ 返回 甲 × 999 ｝
+    函数 求和（甲：整数，乙：整数）-》 整数 ｛ 返回 甲 ＋ 乙 ｝
+    函数 问好（名：文本）-》 文本 ｛ 返回 “你好，” ＋ 名 ｝
+    』
+    生2 ＝ 写出WASM共享库文件（lib源，“dist/test_lib_mod.wasm”，【“求和”，“问好”，“ling_wasm_alloc”】，映射 ｛ “求和”：“add_i64”，“问好”：“greet_utf8” ｝，“.”）
+    若 ！包含（生2，“生成成功”）｛ 返回 “WASM_LIB_FAIL:” ＋ 生2 ｝
+
+    脚本 ＝ 『
+const fs = require('fs');
+(async () => {
+  const b1 = fs.readFileSync('dist/test_wasi_gen.wasm');
+  const v1 = WebAssembly.validate(b1);
+  let out = '';
+  let mem = null;
+  const i1 = (await WebAssembly.instantiate(b1, {
+    wasi_snapshot_preview1: {
+      fd_write(fd, iovs, len, nw) {
+        const dv = new DataView(mem.buffer);
+        let tot = 0;
+        for (let i = 0; i < len; i++) {
+          const p = dv.getUint32(iovs + i * 8, true);
+          const l = dv.getUint32(iovs + i * 8 + 4, true);
+          out += Buffer.from(mem.buffer, p, l).toString('utf8');
+          tot += l;
+        }
+        dv.setUint32(nw, tot, true);
+        return 0;
+      }
+    }
+  })).instance;
+  mem = i1.exports.memory;
+  i1.exports._start();
+
+  const b2 = fs.readFileSync('dist/test_lib_mod.wasm');
+  const v2 = WebAssembly.validate(b2);
+  const i2 = (await WebAssembly.instantiate(b2, {})).instance;
+  const ex = i2.exports;
+  const addRes = Number(ex.add_i64(19n, 23n));
+  const enc = new TextEncoder();
+  const dec = new TextDecoder('utf-8');
+  const nb = enc.encode('WASM库');
+  const ptr = Number(ex.ling_wasm_alloc(BigInt(nb.length + 1)));
+  new Uint8Array(ex.memory.buffer, ptr, nb.length).set(nb);
+  new Uint8Array(ex.memory.buffer, ptr + nb.length, 1)[0] = 0;
+  const rp = Number(ex.greet_utf8(BigInt(ptr)));
+  const u8 = new Uint8Array(ex.memory.buffer);
+  let end = rp;
+  while (u8[end] !== 0) end++;
+  const greet = dec.decode(u8.subarray(rp, end));
+  const exportKeys = Object.keys(ex).sort();
+  console.log(JSON.stringify({ v1, out: out.trim().split('\n'), v2, b2Size: b2.length, addRes, greet, exportKeys }));
+})();
+』
+    写文件（“dist/verify_wasm_v8.js”，脚本）
+    若 加载动态库（“msvcrt.dll”）！＝ 0 ｛
+        调动态库（“msvcrt.dll”，“system”，“整数”，【“node dist\\verify_wasm_v8.js > dist\\verify_wasm_v8.out”】，【“文本”】）
+    ｝ 否则 ｛
+        标库 ＝ “libc.so.6”
+        若 加载动态库（“libSystem.B.dylib”）！＝ 0 ｛ 标库 ＝ “libSystem.B.dylib” ｝
+        调动态库（标库，“system”，“整数”，【“node dist/verify_wasm_v8.js > dist/verify_wasm_v8.out”】，【“文本”】）
+    ｝
+    若 ！文件存在（“dist/verify_wasm_v8.out”）｛ 返回 “WASM8_NODE_FAIL” ｝
+    返回 读文件（“dist/verify_wasm_v8.out”）
+｝
+
+测试 “WASM-8. v3.4 通用 WASI Preview 1 (任意递归+打印文本/整/布尔) + WASM 共享库 Tree-Shaking 多函数别名导出实跑！” ｛
+    输入：验收WASI通用程序与WASM共享库（）
+    断言 包含（结果，“\"v1\":true”）
+    断言 包含（结果，“灵语WASI通用实跑”）
+    断言 包含（结果，“720”）
+    断言 包含（结果，“真”）
+    断言 包含（结果，“\"v2\":true”）
+    断言 包含（结果，“\"addRes\":42”）
+    断言 包含（结果，“你好，WASM库”）
+    断言 包含（结果，“add_i64”）
+    断言 包含（结果，“greet_utf8”）
 ｝
