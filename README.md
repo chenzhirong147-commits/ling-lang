@@ -5,9 +5,11 @@
 >
 > 📖 **完整学习文档**：[《灵语语法手册与学习指南》](docs/语法手册.md) · [0%-Rust 纯灵语全功能 WASM 在线编译器 Playground](playground/index.html)
 
-## 核心里程碑（v3.2.0 · 模块化 Stage-7 + 三引擎差分测试 + 全栈元组与原生测试）
+## 核心里程碑（v3.2.0 · 双轨标点 + 安全嵌套 JSON 路径 + 模块化 Stage-7 + 三引擎差分测试）
 
-### -2. v3.2 Phase 1 清债与地基 + v3.1 编译器稳健性升级
+### -2. v3.2 Phase 2 开发体验与安全 JSON + Phase 1 清债与地基 + v3.1 编译器稳健性升级
+- **双轨标点「宽进严出」（中英文无感输入 + `ling fmt` 全角规范化输出）**：[bootstrap/灵语词法器.ling](bootstrap/灵语词法器.ling)、[bootstrap/灵语AST解析器.ling](bootstrap/灵语AST解析器.ling) 与 [bootstrap/灵语语法器.ling](bootstrap/灵语语法器.ling) 全面放行英文半角标点与字符串（`(){}[]:,;.?!"<>|`、`"""..."""`、`//`/`///`、`->`、`..`/`..=`、`?.`/`??`、`||`、`&&`、`==`/`!=`/`<=`/`>=`），取消编译阻断 `E0010`；[bootstrap/灵语静态审查器.ling](bootstrap/灵语静态审查器.ling) 与 [bootstrap/灵语语言服务器.ling](bootstrap/灵语语言服务器.ling) 改为非阻断式风格提示 `W303` 并保留一键 Quick-Fix，配合 `ling fmt` 100% 幂等规范化输出为标准全角中文风格。
+- **跨三引擎安全嵌套 JSON 路径与强类型取值原语（7 大原语）**：在类型检查器、解释器、字节码 VM、MIR、Stage-7 原生运行时与跨平台 ELF64/ARM64 运行时统一实现 `JSON取路径`、`JSON有路径`、`JSON取文本`、`JSON取整数`、`JSON取小数`、`JSON取布尔`、`JSON取列表`（支持 `a.b[0].c` / `a.b.0.c` 混合路径、`\uXXXX` Unicode 解转义、缺键/`null`/非法数值安全默认值兜底及 `tool_calls` 嵌套对象数组零崩溃遍历，见 [examples/27_双轨标点与安全JSON路径.ling](examples/27_双轨标点与安全JSON路径.ling)）。
 - **Stage-7 519 KB 巨石拆分为 6 个高内聚子模块**：将原单文件解耦为 [灵语Stage7机器码与PE.ling](bootstrap/灵语Stage7机器码与PE.ling)（23 KB）、[灵语Stage7基础运行时.ling](bootstrap/灵语Stage7基础运行时.ling)（117 KB）、[灵语Stage7扩展运行时.ling](bootstrap/灵语Stage7扩展运行时.ling)（122 KB）、[灵语Stage7AST编译器.ling](bootstrap/灵语Stage7AST编译器.ling)（107 KB）、[灵语Stage7MIR后端.ling](bootstrap/灵语Stage7MIR后端.ling)（100 KB）与轻量公开门面 [灵语Stage7全自举编译器.ling](bootstrap/灵语Stage7全自举编译器.ling)（52 KB，瘦身 90%），保持三阶段字节级不动点 100% 通过。
 - **三引擎差分一致性测试（`ling test --diff`）与跨引擎语义对齐**：新增 `ling test <文件> --diff`，自动在「解释器 / 字节码 VM / 原生机器码」三套引擎上同步运行全部测试块与 `主()` 并逐字节比对标准输出（见 [examples/26_三引擎差分一致性验收.ling](examples/26_三引擎差分一致性验收.ling)）；同步修复三大原生后端（Stage-7 / ELF64 / ARM64）中 `文本 < <= > >=` 退化为指针比较与 `捕获 错` 后 `转文本(错)` 输出地址数字的语义漂移。
 - **原生直编测试模式（`ling test --native`）**：[bootstrap/灵语全量自举驱动.ling](bootstrap/灵语全量自举驱动.ling) 与 [bootstrap/灵语中间表示.ling](bootstrap/灵语中间表示.ling) 新增原生 `断言` 降级与 `--native`/`-n`（支持 `-k`/`--filter` 过滤与 `.ling_cache` 增量缓存），突破解释器 50 万步上限，支持在 Win64 / Linux / macOS 秒级直编实跑 `灵语中间表示`（7/7）、`灵语WASM后端`（7/7）、`灵语ELF后端`（6/6）、`灵语ARM64后端`（5/5）等重型自举测试套件。

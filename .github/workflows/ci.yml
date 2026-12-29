@@ -50,6 +50,7 @@ jobs:
             @("examples/22_并发选择与超时通道.ling"),
             @("examples/25_元组解构与原生测试.ling", "--diff"),
             @("examples/26_三引擎差分一致性验收.ling", "--diff"),
+            @("examples/27_双轨标点与安全JSON路径.ling", "--diff"),
             @("bootstrap/灵语中间表示.ling", "--native"),
             @("bootstrap/灵语ELF后端.ling", "--native"),
             @("bootstrap/灵语ARM64后端.ling", "--native"),
@@ -119,6 +120,7 @@ jobs:
           ./dist/ci_s3 test examples/20_v23接口可见性位运算与新标准库.ling
           ./dist/ci_s3 test examples/25_元组解构与原生测试.ling --diff
           ./dist/ci_s3 test examples/26_三引擎差分一致性验收.ling --diff
+          ./dist/ci_s3 test examples/27_双轨标点与安全JSON路径.ling --diff
           ./dist/ci_s3 test stdlib/加密编码库.ling
           ./dist/ci_s3 test stdlib/时间库.ling
           ./dist/ci_s3 test stdlib/路由框架库.ling
@@ -155,6 +157,7 @@ jobs:
           ./dist/ci_s3 test examples/20_v23接口可见性位运算与新标准库.ling
           ./dist/ci_s3 test examples/25_元组解构与原生测试.ling --diff
           ./dist/ci_s3 test examples/26_三引擎差分一致性验收.ling --diff
+          ./dist/ci_s3 test examples/27_双轨标点与安全JSON路径.ling --diff
           ./dist/ci_s3 test stdlib/加密编码库.ling
           ./dist/ci_s3 test stdlib/时间库.ling
           ./dist/ci_s3 test stdlib/路由框架库.ling
