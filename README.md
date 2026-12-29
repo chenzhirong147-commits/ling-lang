@@ -31,8 +31,8 @@
 ### 3. 0%-Rust 多文件脱壳主驱动 & 三阶段字节级不动点
 - **0%-Rust 独立脱壳主驱动 v2.0**（[灵语脱壳主驱动.ling](bootstrap/灵语脱壳主驱动.ling)）：支持递归多文件 `引入` 展开、顶层 `常量` 折叠与完整 `build`/`run`/`test`/`bench`/`check`/`fmt`/`doc`/`gen`/`pkg`/`init`/`dump-ir`/`version` 子命令，`Stage-1 → Stage-2 == Stage-3` 逐字节 SHA256 100% 一致。
 
-### 4. 0%-Rust 纯灵语全功能 WASM 游乐场（53.8 KB 取代 757 KB Rust WASM）
-- **5 大接口全自举**（[playground/ling_selfhost_checker.wasm](playground/ling_selfhost_checker.wasm) + [playground/index.html](playground/index.html)）：由纯 `.ling` [灵语WASM后端.ling](bootstrap/灵语WASM后端.ling) 直接编出，完整实现 `ling_wasm_version`、`ling_wasm_check`（含 E0010 / E2020 / E2029 语义诊断）、`ling_wasm_dump_ir`、`ling_wasm_fmt`（纯中文一键格式化）与 `ling_wasm_sap_parse`（5 阶段中文容错修复 + 模糊枚举对齐 + Schema 提示词生成），体积较 Rust WASM 缩小 14 倍，浏览器离线直开 0% Rust 依赖。
+### 4. 0%-Rust 纯灵语全功能 WASM 游乐场（143 KB 内置沙盒执行引擎，零后端离线直跑）
+- **6 大接口全自举**（[playground/ling_selfhost_checker.wasm](playground/ling_selfhost_checker.wasm) + [playground/index.html](playground/index.html)）：由纯 `.ling` [灵语WASM后端.ling](bootstrap/灵语WASM后端.ling) + [灵语WASM沙盒执行器.ling](bootstrap/灵语WASM沙盒执行器.ling) 直接编出，完整实现 `ling_wasm_version`、`ling_wasm_check`（词法/E0010/E2020/E2029）、`ling_wasm_dump_ir`、`ling_wasm_fmt`、`ling_wasm_sap_parse`（5 阶段中文容错修复）与 **`ling_wasm_run`（浏览器内一键实时执行：递归/闭包/结构体与接口默认方法/ADT 模式匹配/文本插值/异常捕获/Mock AI 任务/内置 RAG/测试块运行器 + 防死循环安全护栏）**，浏览器离线双击 `file://` 即可编写并运行灵语代码。
 
 ### 5. 五大原生后端全堆运行时（PE32+ / ELF64 / ARM64 Mach-O & ELF64 / WASM 1.0）
 - **WASM 1.0 v2**（[灵语WASM后端.ling](bootstrap/灵语WASM后端.ling)）：线性内存堆 + 结构体/列表/哈希映射/ADT 枚举解构/闭包 `call_indirect` + Mark-Sweep 空闲链表复用 GC + 异常捕获。

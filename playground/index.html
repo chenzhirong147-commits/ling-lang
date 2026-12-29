@@ -3,75 +3,101 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>灵语（Ling）v3.0 100% 0%-Rust 纯灵语全自举 WASM 在线编译器 Playground</title>
+<title>灵语（Ling）v3.1 100% 0%-Rust 纯灵语全自举 WASM 在线编译器与实时运行 Playground</title>
 <style>
   :root {
     --bg:#0b1120; --panel:#111827; --panel2:#0f172a; --border:#1f2937;
     --text:#e5e7eb; --muted:#9ca3af; --accent:#38bdf8;
-    --green:#34d399; --warn:#fbbf24; --red:#f87171;
+    --green:#34d399; --green-bg:#059669; --warn:#fbbf24; --red:#f87171;
+    --purple:#a78bfa;
   }
   * { box-sizing: border-box; }
   body { margin:0; font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; background:var(--bg); color:var(--text); display:flex; flex-direction:column; height:100vh; }
-  header { padding:12px 18px; border-bottom:1px solid var(--border); display:flex; align-items:center; justify-content:space-between; background:var(--panel); gap:10px; flex-wrap:wrap; }
-  header h1 { margin:0; font-size:17px; display:flex; align-items:center; gap:8px; }
+  header { padding:10px 16px; border-bottom:1px solid var(--border); display:flex; align-items:center; justify-content:space-between; background:var(--panel); gap:10px; flex-wrap:wrap; }
+  header h1 { margin:0; font-size:16px; display:flex; align-items:center; gap:8px; }
   .badge { font-size:12px; padding:2px 9px; border-radius:999px; background:#0284c722; color:var(--accent); border:1px solid #0284c755; font-weight:500; }
   .badge.ready { background:#05966922; color:var(--green); border-color:#05966966; }
-  .controls { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
-  button, select { background:#1f2937; color:var(--text); border:1px solid #374151; padding:6px 12px; border-radius:7px; cursor:pointer; font-size:13px; }
+  .controls { display:flex; gap:7px; flex-wrap:wrap; align-items:center; }
+  button, select { background:#1f2937; color:var(--text); border:1px solid #374151; padding:6px 11px; border-radius:7px; cursor:pointer; font-size:13px; }
+  button.run-btn { background:var(--green-bg); border-color:var(--green); color:#fff; font-weight:600; }
+  button.test-btn { background:#4c1d9588; border-color:#8b5cf688; color:#ddd6fe; font-weight:500; }
   button.primary { background:#0284c7; border-color:#38bdf8; color:#fff; font-weight:600; }
   button.warn { background:#78350f66; border-color:#d9770688; color:#fde68a; }
   button:hover { filter:brightness(1.12); }
   main { flex:1; display:grid; grid-template-columns: 1.18fr 1fr; min-height:0; }
   .pane { display:flex; flex-direction:column; border-right:1px solid var(--border); min-height:0; }
-  .pane-title { padding:8px 14px; font-size:12px; color:var(--muted); border-bottom:1px solid var(--border); background:var(--panel2); display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  .pane-title { padding:7px 14px; font-size:12px; color:var(--muted); border-bottom:1px solid var(--border); background:var(--panel2); display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; }
   textarea { flex:1; width:100%; background:var(--bg); color:var(--text); border:none; padding:14px; font-family: "Cascadia Code", "JetBrains Mono", Consolas, monospace; font-size:14px; line-height:1.68; resize:none; outline:none; tab-size:4; }
   .right { display:flex; flex-direction:column; min-height:0; }
   .box { display:flex; flex-direction:column; border-bottom:1px solid var(--border); min-height:0; }
-  .box.sap-input { flex: 0.72; }
-  .box.output-box { flex: 1.28; border-bottom:none; }
-  .tabs { display:flex; gap:6px; }
-  .tab { font-size:12px; padding:3px 10px; border-radius:6px; background:transparent; border:1px solid transparent; color:var(--muted); cursor:pointer; }
-  .tab.active { background:#1f2937; color:var(--accent); border-color:#374151; }
-  pre { flex:1; margin:0; padding:12px 14px; overflow:auto; font-family: "Cascadia Code", Consolas, monospace; font-size:13px; line-height:1.6; white-space:pre-wrap; word-break:break-word; background:#070c16; }
+  .box.output-box { flex: 1.45; }
+  .box.sap-input { flex: 0.55; border-bottom:none; }
+  .tabs { display:flex; gap:5px; flex-wrap:wrap; }
+  .tab { font-size:12px; padding:4px 10px; border-radius:6px; background:transparent; border:1px solid transparent; color:var(--muted); cursor:pointer; }
+  .tab.active { background:#1f2937; color:var(--accent); border-color:#374151; font-weight:600; }
+  .tab.run-tab.active { color:var(--green); border-color:#05966977; background:#0596691c; }
+  pre { flex:1; margin:0; padding:12px 14px; overflow:auto; font-family: "Cascadia Code", Consolas, monospace; font-size:13px; line-height:1.65; white-space:pre-wrap; word-break:break-word; background:#070c16; }
   .ok { color: var(--green); }
   .warn-text { color: var(--warn); }
   .err { color: var(--red); }
+  .accent { color: var(--accent); }
+  .purple { color: var(--purple); }
   .muted { color: var(--muted); }
+  .ret-box { display:block; margin-top:8px; padding:8px 12px; border-radius:7px; background:#0f1f1a; border:1px solid #05966966; color:#6ee7b7; }
+  .err-box { display:block; margin-top:8px; padding:8px 12px; border-radius:7px; background:#230f14; border:1px solid #dc262666; color:#fca5a5; }
+  .entry-select { font-size:12px; padding:3px 8px; background:#111827; border-color:#374151; color:#e5e7eb; max-width:170px; }
   @media (max-width: 920px) { main { grid-template-columns: 1fr; } .pane { min-height: 45vh; } }
 </style>
 </head>
 <body>
 <header>
   <h1>
-    ⚡ 灵语（Ling）在线编译器 v3.0
-    <span id="selfhostBadge" class="badge">正在加载 100% 0%-Rust 纯灵语全自举 WASM...</span>
+    ⚡ 灵语（Ling）在线编译器 v3.1
+    <span id="selfhostBadge" class="badge">正在加载 0%-Rust 纯灵语全自举 WASM...</span>
   </h1>
   <div class="controls">
     <select id="preset">
-      <option value="v23">示例 0：v2.3 接口(Trait)/可见性/匹配守卫/闭区间/位运算与字节集</option>
-      <option value="v09">示例 1：v0.9 方法/泛型/代数枚举解构 + 并发通道 + 内存回收</option>
-      <option value="zh">示例 2：纯中文工单智能分流 + SAP 容错</option>
-      <option value="v05">示例 3：v0.8 限流并发 + 内置 RAG 知识库 + MCP</option>
-      <option value="match">示例 4：尝试/捕获 + 枚举穷尽匹配 + 下标赋值</option>
-      <option value="errDemo">示例 5：故意写错（体验中文编译器 E2020/E2029）</option>
+      <option value="quick">示例 0：实时运行起步（斐波那契 + 打印 + 高阶闭包 + 测试块）</option>
+      <option value="v23">示例 1：v2.3 接口(Trait)默认方法 + 匹配守卫 + 闭区间 + 位运算</option>
+      <option value="v09">示例 2：v0.9 结构体方法 + 泛型 + 代数枚举解构 + 并发通道</option>
+      <option value="zh">示例 3：纯中文 AI 工单分流 + 管道 + SAP 容错</option>
+      <option value="v05">示例 4：限流并行遍历 + 内置 RAG 知识库</option>
+      <option value="match">示例 5：尝试/捕获 + 负索引赋值 + 枚举穷尽匹配</option>
+      <option value="errDemo">示例 6：故意写错（体验中文编译器 E2020/E2029）</option>
     </select>
-    <button onclick="formatWithWasm()">一键整理纯中文</button>
-    <button class="warn" onclick="injectSyntaxErr()">测试英文符号报错 E0010</button>
-    <button class="primary" onclick="runAll()">▶ 立即编译 & SAP 解析</button>
+    <select id="entrySelect" class="entry-select" title="选择要执行的入口流程或函数">
+      <option value="">入口：自动检测</option>
+    </select>
+    <button class="run-btn" onclick="executeInWasm(false)" title="Ctrl+Enter / Cmd+Enter">▶ 运行代码</button>
+    <button class="test-btn" onclick="executeInWasm(true)">🧪 运行测试</button>
+    <button onclick="formatWithWasm()">整理纯中文</button>
+    <button class="warn" onclick="injectSyntaxErr()">测试 E0010</button>
   </div>
 </header>
 <main>
   <section class="pane">
     <div class="pane-title">
-      <span>main.ling（v3.0 100% 0%-Rust 纯灵语自举 WASM 引擎 · 词法/E0010/E2020/E2029/MIR/格式化/SAP 彻底无 Rust）</span>
+      <span>main.ling（100% 0%-Rust 纯灵语 WASM：编译检查 + 浏览器内沙盒执行 + MIR + 格式化 + SAP · 按 Ctrl+Enter 运行）</span>
       <span id="status">等待加载</span>
     </div>
     <textarea id="code" spellcheck="false"></textarea>
   </section>
   <section class="right">
+    <div class="box output-box">
+      <div class="pane-title">
+        <div class="tabs">
+          <button class="tab run-tab active" id="tab-run" onclick="switchTab('run')">▶ 运行输出</button>
+          <button class="tab" id="tab-diag" onclick="switchTab('diag')">编译诊断 & SAP</button>
+          <button class="tab" id="tab-mir" onclick="switchTab('mir')">中文 MIR</button>
+          <button class="tab" id="tab-schema" onclick="switchTab('schema')">SAP 契约</button>
+        </div>
+        <span id="timing" class="muted">0 ms</span>
+      </div>
+      <pre id="output"></pre>
+    </div>
     <div class="box sap-input">
       <div class="pane-title">
-        <span>模拟大模型破损中文输出（由 0%-Rust 纯灵语 WASM <code>ling_wasm_sap_parse</code> 按左侧首个 <code>结构</code> 实时 5 阶段修复）</span>
+        <span>模拟大模型破损中文输出（由 0%-Rust WASM <code>ling_wasm_sap_parse</code> 按左侧首个 <code>结构</code> 实时 5 阶段修复）</span>
         <span>SAP 容错沙盒</span>
       </div>
       <textarea id="rawLlm" spellcheck="false"><think>
@@ -86,24 +112,49 @@
 ```
 希望能帮到您！</textarea>
     </div>
-    <div class="box output-box">
-      <div class="pane-title">
-        <div class="tabs">
-          <button class="tab active" id="tab-diag" onclick="switchTab('diag')">编译诊断 & SAP 真自愈</button>
-          <button class="tab" id="tab-mir" onclick="switchTab('mir')">中文 MIR 中间表示</button>
-          <button class="tab" id="tab-schema" onclick="switchTab('schema')">SAP 提示词契约</button>
-        </div>
-        <span id="timing" class="muted">0 ms</span>
-      </div>
-      <pre id="output"></pre>
-    </div>
   </section>
 </main>
 
-<!-- 离线双击 file:// 也能直接跑 100% 0%-Rust 纯灵语自举 WASM 内核 -->
+<!-- 离线双击 file:// 也能直接跑 100% 0%-Rust 纯灵语自举 WASM 编译器 + 执行引擎 -->
 <script src="./ling_selfhost_checker_bundle.js"></script>
 <script>
 const PRESETS = {
+  quick: `# 灵语 v3.1 浏览器实时运行演示（100% 0%-Rust 纯灵语 WASM 沙盒执行）
+# 按 Ctrl+Enter 或点击上方「▶ 运行代码」/「🧪 运行测试」立即执行！
+
+结构 统计报告 ｛
+    总数：整数
+    偶数和：整数
+    斐波那契：整数
+｝
+
+函数 斐波那契（数：整数）-》 整数 ｛
+    若 数 《＝ 1 ｛ 返回 数 ｝
+    返回 斐波那契（数 － 1）＋ 斐波那契（数 － 2）
+｝
+
+流程 主（）-》 统计报告 ｛
+    打印（“⚡ 欢迎来到灵语 v3.1 0%-Rust 浏览器实时运行沙盒！”）
+    数表 ＝ 1。。＝10
+    偶数 ＝ 过滤（数表，函数（甲）｛ 返回 甲 ％ 2 ＝＝ 0 ｝）
+    翻倍 ＝ 变换（偶数，函数（甲）｛ 返回 甲 × 10 ｝）
+    总和 ＝ 归约（翻倍，0，函数（累，项）｛ 返回 累 ＋ 项 ｝）
+    斐 ＝ 斐波那契（10）
+    打印（“1..=10 中偶数翻倍求和 ＝ 【【总和】】”）
+    打印（“斐波那契(10) ＝ 【【斐】】”）
+    返回 统计报告 ｛ 总数：长度（数表），偶数和：总和，斐波那契：斐 ｝
+｝
+
+测试 “验证斐波那契递归” ｛
+    输入：斐波那契（10）
+    断言 结果 ＝＝ 55
+｝
+
+测试 “验证主流程统计报告” ｛
+    输入：主（）
+    断言 结果。偶数和 ＝＝ 300
+    断言 结果。斐波那契 ＝＝ 55
+｝`,
   v23: `# 灵语 v2.3：接口(Trait)默认方法 + 公开/私有可见性 + 匹配或模式与守卫 + 闭区间 + 位运算/字节集
 公开 接口 可评分 ｛
     函数 取分数（自身）-》 整数
@@ -138,7 +189,9 @@ const PRESETS = {
             默认 -》 ｛ 总 ＋＝ （（～0 ＾ 1）｜ 2） ｝
         ｝
     ｝
-    原 ＝ 文本转字节（卡。评级（））
+    评级文 ＝ 卡。评级（）
+    原 ＝ 文本转字节（评级文）
+    打印（“评级＝【【评级文】】，UTF-8 字节长＝【【字节长度（原）】】”）
     返回 总 ＋ 字节长度（原）＋ 内部加权（卡。取分数（））
 ｝`,
   v09: `# 灵语 v0.9：结构体方法 + 泛型 + 代数枚举解构 + 并发通道 + 内存回收
@@ -177,7 +230,7 @@ const PRESETS = {
         结果态。失败（错）：｛ 返回 “失败：” ＋ 错 ｝
     ｝
 ｝`,
-  zh: `# 灵语 v0.8/v0.9 纯中文工单智能分流
+  zh: `# 灵语纯中文 AI 工单智能分流（浏览器沙盒按输出结构自动 Mock AI 任务）
 结构 工单分析 ｛
     ### 用户核心诉求分类
     分类：“退款”、“物流异常”、“商品破损”、“普通咨询”
@@ -198,11 +251,11 @@ const PRESETS = {
 流程 售后处理（用户原文：文本）-》 文本 ｛
     分析 ＝ 用户原文 -》 分析工单
     若 分析。情绪分 》＝ 4 ｛
-        返回 “【高风险】分类：【【分析。分类】】”
+        返回 “【高风险】分类：【【分析。分类】】（情绪分＝【【分析。情绪分】】）”
     ｝
     返回 “【正常受理】分类：【【分析。分类】】”
 ｝`,
-  v05: `# 灵语 v0.6：限流并行遍历 + 内置 RAG 知识库 + 标准 MCP 工具
+  v05: `# 灵语：限流并行遍历 + 内置 RAG 知识库 + 标准 MCP 工具
 工具 查库存（商品：文本）-》 文本 来自 “mcp+stdio://python examples/tools/mcp_demo_server.py#query_stock”
 
 结构 知识答复 ｛
@@ -211,12 +264,12 @@ const PRESETS = {
 ｝
 
 流程 批量知识问答（问题列表：文本【】，政策文档：文本）-》 文本【】 ｛
-    # 1. 文档自动分块并写入本地知识库
+    # 1. 文档自动分块并写入沙盒知识库
     片段 ＝ 分块（政策文档，200，30）
     建知识库（“售后库”）
     入库（“售后库”，片段，“政策”）
 
-    # 2. 真多线程限流并发批处理（最多 4 路并发，严格保序收集结果）
+    # 2. 并发批处理（浏览器沙盒保序执行并收集结果）
     答复列表 ＝ 并行 遍历 序号，问题 在 问题列表 限流 4 ｛
         命中 ＝ 检索（“售后库”，问题，2）
         首条 ＝ 命中【0】【“内容”】
@@ -224,7 +277,7 @@ const PRESETS = {
     ｝
     返回 答复列表
 ｝`,
-  match: `# 异常捕获 + 枚举穷尽检查 + 下标赋值
+  match: `# 异常捕获 + 枚举穷尽检查 + 负索引赋值 + 文本插值
 类型 诉求类别 ＝ “退款”、“物流异常”、“普通咨询”
 
 结构 工单分析 ｛
@@ -237,11 +290,12 @@ const PRESETS = {
     列表【-1】＝ “已完成”
     统计 ＝ 映射 ｛ “退款”：0，“物流异常”：0 ｝
     统计【“退款”】＋＝ 1
+    退款数 ＝ 统计【“退款”】
 
     尝试 ｛
         分析 ＝ 工单分析 ｛ 分类：“退款”，情绪分：5 ｝
         匹配 分析。分类 ｛
-            “退款”：返回 “极速退款通道，情绪分＝【【分析。情绪分】】”
+            “退款”：返回 “极速退款通道，情绪分＝【【分析。情绪分】】，状态＝【【列表【1】】】，计数＝【【退款数】】”
             “物流异常”：返回 “通知物流催派”
             “普通咨询”：返回 “转智能客服”
         ｝
@@ -267,6 +321,20 @@ const PRESETS = {
 };
 
 const PRESET_RAW = {
+  quick: `\`\`\`json
+{
+    “总数”： “10”，
+    “偶数和”： “300”，
+    “斐波那契”： “55”，
+}
+\`\`\``,
+  v23: `\`\`\`json
+{
+    “宽”： “3.5”，
+    “高”： “4.0”，
+    “分数”： “95分”，
+}
+\`\`\``,
   v09: `<think>
 根据用户描述，矩形宽度为 3.5，高度为 4.0，整理为结构化 JSON。
 </think>
@@ -318,19 +386,23 @@ const codeEl = document.getElementById("code");
 const rawEl = document.getElementById("rawLlm");
 const outEl = document.getElementById("output");
 const presetEl = document.getElementById("preset");
+const entrySelectEl = document.getElementById("entrySelect");
 const statusEl = document.getElementById("status");
 const selfhostBadgeEl = document.getElementById("selfhostBadge");
 const timingEl = document.getElementById("timing");
 
+let compiledWasmModule = null;
 let selfhostWasm = null;
-let currentTab = "diag";
+let currentTab = "run";
 let lastCheck = null;
 let lastSap = null;
+let lastRun = null;
+let lastRunMs = "0.00";
 const enc = new TextEncoder();
 const dec = new TextDecoder("utf-8");
 
-codeEl.value = PRESETS.v23;
-rawEl.value = PRESET_RAW.v09;
+codeEl.value = PRESETS.quick;
+rawEl.value = PRESET_RAW.quick;
 
 function base64ToBytes(b64) {
   const bin = atob(b64);
@@ -340,10 +412,10 @@ function base64ToBytes(b64) {
 }
 
 async function initWasm() {
-  // 100% 0%-Rust 纯灵语全功能自举 WASM 单轨引擎（零 Rust 依赖）
   await initSelfhostWasm();
   if (selfhostWasm) {
-    runAll();
+    runCheckAndSap();
+    executeInWasm(false);
   } else {
     outEl.innerHTML = `<span class="err">未找到纯灵语自举 WASM 模块（playground/ling_selfhost_checker.wasm）</span>`;
   }
@@ -365,100 +437,172 @@ async function initSelfhostWasm() {
       selfhostBadgeEl.textContent = "自举 WASM 未加载";
       return;
     }
-    const { instance } = await WebAssembly.instantiate(bytes, {});
+    compiledWasmModule = await WebAssembly.compile(bytes);
+    const instance = await WebAssembly.instantiate(compiledWasmModule, {});
     selfhostWasm = instance.exports;
     selfhostWasm.ling_wasm_version();
-    const ver = readSelfhostResult();
-    selfhostBadgeEl.textContent = `0%-Rust 纯灵语主引擎 v${ver} · 就绪`;
+    const ver = readResultFrom(selfhostWasm);
+    const kb = (bytes.length / 1024).toFixed(1);
+    selfhostBadgeEl.textContent = `0%-Rust 纯灵语主引擎 v${ver} (${kb} KB) · 就绪`;
     selfhostBadgeEl.classList.add("ready");
   } catch (err) {
     selfhostBadgeEl.textContent = "自举 WASM 加载失败";
+    outEl.innerHTML = `<span class="err">${escapeHtml(String(err))}</span>`;
   }
 }
 
-function writeSelfhostStr(str) {
+function writeStrTo(ex, str) {
   const bytes = enc.encode(str);
   const allocSize = BigInt(bytes.length + 1);
-  const ptr = Number(selfhostWasm.ling_wasm_alloc(allocSize));
+  const ptr = Number(ex.ling_wasm_alloc(allocSize));
   if (bytes.length > 0) {
-    new Uint8Array(selfhostWasm.memory.buffer, ptr, bytes.length).set(bytes);
+    new Uint8Array(ex.memory.buffer, ptr, bytes.length).set(bytes);
   }
   return { ptr: BigInt(ptr), len: BigInt(bytes.length), allocSize };
 }
 
-function freeSelfhostStr(s) {
-  if (selfhostWasm && typeof selfhostWasm.ling_wasm_free === "function" && s && s.ptr) {
-    try {
-      selfhostWasm.ling_wasm_free(s.ptr, s.allocSize || s.len + 1n);
-    } catch {}
-  }
+function readResultFrom(ex) {
+  const ptr = Number(ex.ling_wasm_result_ptr());
+  const len = Number(ex.ling_wasm_result_len());
+  if (!ptr || !len) return "";
+  return dec.decode(new Uint8Array(ex.memory.buffer, ptr, len));
 }
 
-function readSelfhostResult() {
-  const ptr = Number(selfhostWasm.ling_wasm_result_ptr());
-  const len = Number(selfhostWasm.ling_wasm_result_len());
-  if (!ptr || !len) return "";
-  return dec.decode(new Uint8Array(selfhostWasm.memory.buffer, ptr, len));
+function freshExports() {
+  return new WebAssembly.Instance(compiledWasmModule, {}).exports;
 }
 
 function wasmCheck(src) {
-  const s = writeSelfhostStr(src);
-  try {
-    selfhostWasm.ling_wasm_check(s.ptr, s.len);
-    return JSON.parse(readSelfhostResult());
-  } finally {
-    freeSelfhostStr(s);
-  }
+  const ex = freshExports();
+  const s = writeStrTo(ex, src);
+  ex.ling_wasm_check(s.ptr, s.len);
+  return JSON.parse(readResultFrom(ex));
 }
 
 function wasmFmt(src) {
-  const s = writeSelfhostStr(src);
-  try {
-    selfhostWasm.ling_wasm_fmt(s.ptr, s.len);
-    return readSelfhostResult();
-  } finally {
-    freeSelfhostStr(s);
-  }
+  const ex = freshExports();
+  const s = writeStrTo(ex, src);
+  ex.ling_wasm_fmt(s.ptr, s.len);
+  return readResultFrom(ex);
 }
 
 function wasmSapParse(src, raw) {
-  const a = writeSelfhostStr(src);
-  const b = writeSelfhostStr(raw);
-  try {
-    selfhostWasm.ling_wasm_sap_parse(a.ptr, a.len, b.ptr, b.len);
-    return JSON.parse(readSelfhostResult());
-  } finally {
-    freeSelfhostStr(b);
-    freeSelfhostStr(a);
-  }
+  const ex = freshExports();
+  const a = writeStrTo(ex, src);
+  const b = writeStrTo(ex, raw);
+  ex.ling_wasm_sap_parse(a.ptr, a.len, b.ptr, b.len);
+  return JSON.parse(readResultFrom(ex));
+}
+
+function wasmDumpIr(src) {
+  const ex = freshExports();
+  const s = writeStrTo(ex, src);
+  const ok = ex.ling_wasm_dump_ir(s.ptr, s.len);
+  return { ok: ok === 1n, text: readResultFrom(ex) };
+}
+
+function wasmRun(src, entry) {
+  // 每次运行使用全新隔离的 WASM 线性内存沙盒实例（编译已缓存，实例化 < 0.2ms）
+  const ex = freshExports();
+  const s = writeStrTo(ex, src);
+  const e = writeStrTo(ex, entry || "");
+  ex.ling_wasm_run(s.ptr, s.len, e.ptr, e.len);
+  return JSON.parse(readResultFrom(ex));
 }
 
 function escapeHtml(s) {
   return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
+function updateEntryOptions(entries) {
+  const prev = entrySelectEl.value;
+  entrySelectEl.innerHTML = `<option value="">入口：自动检测</option>`;
+  if (Array.isArray(entries)) {
+    for (const name of entries) {
+      if (!name) continue;
+      const opt = document.createElement("option");
+      opt.value = name;
+      opt.textContent = `入口：${name}`;
+      entrySelectEl.appendChild(opt);
+    }
+  }
+  if ([...entrySelectEl.options].some(o => o.value === prev)) {
+    entrySelectEl.value = prev;
+  }
+}
+
 function switchTab(tab) {
   currentTab = tab;
-  ["diag", "mir", "schema"].forEach(t => {
+  ["run", "diag", "mir", "schema"].forEach(t => {
     document.getElementById("tab-" + t).classList.toggle("active", t === tab);
   });
   renderOutput();
 }
 
-function wasmDumpIr(src) {
-  if (selfhostWasm && typeof selfhostWasm.ling_wasm_dump_ir === "function") {
-    const s = writeSelfhostStr(src);
-    try {
-      const ok = selfhostWasm.ling_wasm_dump_ir(s.ptr, s.len);
-      return { ok: ok === 1n, text: readSelfhostResult() };
-    } finally {
-      freeSelfhostStr(s);
+function renderRunTab() {
+  const lines = [];
+  if (lastCheck && !lastCheck.ok) {
+    lines.push(`<span class="err">✘ 编译检查未通过（${lastCheck.diagnostics.length} 个错误），已拦截执行：</span>`);
+    for (const d of lastCheck.diagnostics) {
+      lines.push(`<span class="err">${escapeHtml(d.rendered)}</span>`);
+    }
+    lines.push("");
+    lines.push(`<span class="muted">提示：修复上述编译错误后按 Ctrl+Enter 即可立即在浏览器沙盒中运行。</span>`);
+    return lines.join("\n");
+  }
+  if (!lastRun) {
+    return `<span class="muted">点击上方「▶ 运行代码」或按 Ctrl+Enter 在 0%-Rust 纯灵语 WASM 沙盒中直接执行。</span>`;
+  }
+
+  const modeLabel = lastRun.entry === "__tests__" ? "内置测试块运行器" : `入口：${lastRun.entry || "无"}`;
+  if (lastRun.ok) {
+    lines.push(
+      `<span class="ok">✔ 0%-Rust 纯灵语 WASM 沙盒执行完成</span> <span class="muted">| ${escapeHtml(modeLabel)} | 步数=${lastRun.steps} | 耗时=${lastRunMs} ms</span>`
+    );
+  } else {
+    lines.push(
+      `<span class="err">✘ 沙盒运行时中断</span> <span class="muted">| ${escapeHtml(modeLabel)} | 步数=${lastRun.steps} | 耗时=${lastRunMs} ms</span>`
+    );
+  }
+
+  if (lastRun.stdout && lastRun.stdout.length > 0) {
+    lines.push("");
+    lines.push(`<span class="accent">── 标准输出（stdout，共 ${lastRun.stdout.length} 行）──</span>`);
+    lastRun.stdout.forEach((line, idx) => {
+      const n = String(idx + 1).padStart(2, " ");
+      let cls = "";
+      if (line.startsWith("[沙盒模拟")) cls = "purple";
+      else if (line.startsWith("[沙盒自动")) cls = "warn-text";
+      const text = escapeHtml(line);
+      lines.push(`<span class="muted">${n} |</span> ${cls ? `<span class="${cls}">${text}</span>` : text}`);
+    });
+  }
+
+  if (lastRun.tests && lastRun.tests.length > 0) {
+    lines.push("");
+    lines.push(`<span class="purple">── 内置测试块验收结果 ──</span>`);
+    for (const t of lastRun.tests) {
+      if (t.ok) {
+        lines.push(`<span class="ok">  ✔ [通过] ${escapeHtml(t.name)}</span>`);
+      } else {
+        lines.push(`<span class="err">  ✘ [失败] ${escapeHtml(t.name)}：${escapeHtml(t.error)}</span>`);
+      }
     }
   }
-  return { ok: Boolean(lastCheck && lastCheck.ok), text: (lastCheck && lastCheck.mir) || "" };
+
+  if (lastRun.ok) {
+    lines.push(`<span class="ret-box"><strong>返回值：</strong>${escapeHtml(lastRun.value)}</span>`);
+  } else {
+    lines.push(`<span class="err-box"><strong>运行时错误：</strong>${escapeHtml(lastRun.error)}</span>`);
+  }
+  return lines.join("\n");
 }
 
 function renderOutput() {
+  if (currentTab === "run") {
+    outEl.innerHTML = renderRunTab();
+    return;
+  }
   if (!lastCheck) return;
   if (currentTab === "mir") {
     const ir = wasmDumpIr(codeEl.value);
@@ -511,44 +655,91 @@ function renderOutput() {
   outEl.innerHTML = lines.join("\n");
 }
 
-function runAll() {
-  if (!selfhostWasm) return;
+function runCheckAndSap() {
+  if (!compiledWasmModule) return;
   const t0 = performance.now();
   lastCheck = wasmCheck(codeEl.value);
   lastSap = wasmSapParse(codeEl.value, rawEl.value);
   const dt = (performance.now() - t0).toFixed(2);
-  timingEl.textContent = `0%-Rust WASM 耗时 ${dt} ms`;
+  timingEl.textContent = `检查耗时 ${dt} ms`;
   statusEl.innerHTML = lastCheck.ok
     ? `<span class="ok">✔ 检查通过</span>`
     : `<span class="err">✘ ${lastCheck.diagnostics.length} 个错误</span>`;
   renderOutput();
 }
 
+function executeInWasm(runTestsOnly) {
+  if (!compiledWasmModule) return;
+  runCheckAndSap();
+  currentTab = "run";
+  ["run", "diag", "mir", "schema"].forEach(t => {
+    document.getElementById("tab-" + t).classList.toggle("active", t === "run");
+  });
+  if (!lastCheck || !lastCheck.ok) {
+    lastRun = null;
+    renderOutput();
+    return;
+  }
+  const entry = runTestsOnly ? "__tests__" : entrySelectEl.value;
+  const t0 = performance.now();
+  try {
+    lastRun = wasmRun(codeEl.value, entry);
+  } catch (err) {
+    lastRun = { ok: false, entry, value: "无", steps: 0, stdout: [], tests: [], entries: [], error: String(err) };
+  }
+  lastRunMs = (performance.now() - t0).toFixed(2);
+  if (lastRun.entries) updateEntryOptions(lastRun.entries);
+  timingEl.textContent = `WASM 执行 ${lastRunMs} ms · ${lastRun.steps || 0} 步`;
+  renderOutput();
+}
+
 function formatWithWasm() {
-  if (!selfhostWasm) return;
+  if (!compiledWasmModule) return;
   codeEl.value = wasmFmt(codeEl.value);
-  runAll();
+  executeInWasm(false);
 }
 
 function injectSyntaxErr() {
   codeEl.value = `流程 示例(值: 整数) -> 整数 {\n    返回 值 + 1\n}`;
-  runAll();
+  runCheckAndSap();
+  switchTab("diag");
 }
 
 let timer = null;
-function scheduleRun() {
+function scheduleCheck() {
   clearTimeout(timer);
-  timer = setTimeout(runAll, 160);
+  timer = setTimeout(() => {
+    runCheckAndSap();
+    if (currentTab === "run" && lastCheck && lastCheck.ok) {
+      executeInWasm(false);
+    }
+  }, 220);
 }
 
-codeEl.addEventListener("input", scheduleRun);
-rawEl.addEventListener("input", scheduleRun);
+codeEl.addEventListener("input", scheduleCheck);
+rawEl.addEventListener("input", runCheckAndSap);
+codeEl.addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+    e.preventDefault();
+    executeInWasm(false);
+  } else if (e.key === "Tab") {
+    e.preventDefault();
+    const start = codeEl.selectionStart;
+    const end = codeEl.selectionEnd;
+    codeEl.value = codeEl.value.slice(0, start) + "    " + codeEl.value.slice(end);
+    codeEl.selectionStart = codeEl.selectionEnd = start + 4;
+  }
+});
 presetEl.addEventListener("change", () => {
+  entrySelectEl.value = "";
   codeEl.value = PRESETS[presetEl.value];
   if (PRESET_RAW[presetEl.value]) {
     rawEl.value = PRESET_RAW[presetEl.value];
   }
-  runAll();
+  executeInWasm(false);
+});
+entrySelectEl.addEventListener("change", () => {
+  executeInWasm(false);
 });
 
 initWasm();

@@ -89,27 +89,34 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
-      - name: Verify 0%-Rust Pure-Ling WASM Playground (5 APIs) & VS Code Extension
+      - name: Verify 0%-Rust Pure-Ling WASM Playground (6 APIs incl. ling_wasm_run) & VS Code Extension
         run: |
           node --check editors/vscode-ling/extension.js
           node -e '
             const fs = require("fs");
             const bytes = fs.readFileSync("playground/ling_selfhost_checker.wasm");
-            WebAssembly.instantiate(bytes, {}).then(({ instance }) => {
-              const w = instance.exports;
+            if (!WebAssembly.validate(bytes)) throw new Error("Invalid WASM module");
+            WebAssembly.compile(bytes).then(mod => {
               const enc = new TextEncoder(), dec = new TextDecoder("utf-8");
-              const read = () => dec.decode(new Uint8Array(w.memory.buffer, Number(w.ling_wasm_result_ptr()), Number(w.ling_wasm_result_len())));
-              const write = (s) => { const b = enc.encode(s); const p = Number(w.ling_wasm_alloc(BigInt(b.length + 1))); new Uint8Array(w.memory.buffer, p, b.length).set(b); return [BigInt(p), BigInt(b.length)]; };
-              w.ling_wasm_version();
-              const ver = read();
+              const fresh = () => new WebAssembly.Instance(mod, {}).exports;
+              const read = (w) => dec.decode(new Uint8Array(w.memory.buffer, Number(w.ling_wasm_result_ptr()), Number(w.ling_wasm_result_len())));
+              const write = (w, s) => { const b = enc.encode(s); const p = Number(w.ling_wasm_alloc(BigInt(b.length + 1))); if (b.length) new Uint8Array(w.memory.buffer, p, b.length).set(b); return [BigInt(p), BigInt(b.length)]; };
+              const w1 = fresh(); w1.ling_wasm_version();
+              const ver = read(w1);
               console.log("0%-Rust WASM version:", ver);
-              const [p, l] = write("流程 主（）-》 整数 ｛ 返回 42 ｝");
-              w.ling_wasm_check(p, l);
-              const chk = JSON.parse(read());
+              const w2 = fresh(); const [p, l] = write(w2, "流程 主（）-》 整数 ｛ 返回 42 ｝");
+              w2.ling_wasm_check(p, l);
+              const chk = JSON.parse(read(w2));
               if (!chk.ok) throw new Error("WASM check failed: " + JSON.stringify(chk));
-              w.ling_wasm_dump_ir(p, l);
-              const ir = read();
+              const w3 = fresh(); const [p3, l3] = write(w3, "流程 主（）-》 整数 ｛ 返回 42 ｝");
+              w3.ling_wasm_dump_ir(p3, l3);
+              const ir = read(w3);
               if (!ir.includes("MIR")) throw new Error("WASM dump_ir failed");
-              console.log("0%-Rust WASM Playground 5-API smoke test PASSED");
+              const w4 = fresh(); const [p4, l4] = write(w4, "流程 主（）-》 整数 ｛ 打印（“hi”）\n返回 21 × 2 ｝");
+              const [e4, el4] = write(w4, "");
+              w4.ling_wasm_run(p4, l4, e4, el4);
+              const runRes = JSON.parse(read(w4));
+              if (!runRes.ok || runRes.value !== "42" || runRes.stdout[0] !== "hi") throw new Error("WASM run failed: " + JSON.stringify(runRes));
+              console.log("0%-Rust WASM Playground 6-API smoke test PASSED");
             });
           '

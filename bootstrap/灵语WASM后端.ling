@@ -15,6 +15,7 @@
 # ============================================================
 
 引入 “灵语中间表示”
+引入 “灵语WASM沙盒执行器”
 
 结构 WASM编译结果 ｛
     成功：布尔
@@ -31,7 +32,7 @@
 函数 WASM运行时源码（）-》 文本 ｛
     返回 『
 # 线性内存布局：
-#   0: 堆顶游标 (初始 32768，自动对齐 8 字节)
+#   0: 堆顶游标 (初始 131072，自动对齐 8 字节)
 #   8: result_ptr (供 Playground/Node 读取返回串地址)
 #  16: result_len (供 Playground/Node 读取返回串字节长)
 #  24: GC 空闲链表头 (free-list，每块前 8 字节存块大小，复用块首 8 字节存 next)
@@ -43,8 +44,8 @@
 #  72: GC 保活根数量
 #  80: 异常标记 (0/1)
 #  88: 异常消息值
-# 1024..32767: Data Section 静态 UTF-8 文本常量池
-# 32768+: 托管动态堆区（结构/列表/映射/枚举/文本/闭包 + GC 复用）
+# 1024..131071: Data Section 静态 UTF-8 文本常量池
+# 131072+: 托管动态堆区（结构/列表/映射/枚举/文本/闭包 + GC 复用）
 
 函数 __wasm_raw_alloc（大小：整数）-》 整数 ｛
     需 ＝ 大小
@@ -56,8 +57,8 @@
         需 ＝ 需 ＋ （8 － 余）
     ｝
     顶 ＝ 内存读八（0）
-    若 顶 《 32768 ｛
-        顶 ＝ 32768
+    若 顶 《 131072 ｛
+        顶 ＝ 131072
     ｝
     内存写八（0，顶 ＋ 需）
     位 ＝ 0
@@ -208,7 +209,7 @@
         偏 ＝ 0
         循环 偏 ＋ 8 《＝ 大 ｛
             子 ＝ 内存读八（基 ＋ 偏）
-            若 子 》＝ 32768 ｛
+            若 子 》＝ 131072 ｛
                 子索 ＝ __wasm_gc_find（子）
                 若 子索 》＝ 0 ＆＆ 内存读八（表 ＋ 子索 × 24 ＋ 16）＝＝ 0 ｛
                     内存写八（表 ＋ 子索 × 24 ＋ 16，1）
@@ -691,15 +692,19 @@
     返回 文
 ｝
 
-函数 登记W文本常量（纯串：文本，文本池：文本【】，文本偏移：映射《文本，整数》，堆元：映射《文本，整数》）-》 整数 ｛
+函数 登记W文本常量（纯串：文本，文本池：整数【】，文本偏移：映射《文本，整数》，堆元：映射《文本，整数》）-》 整数 ｛
     若 文本偏移【纯串】！＝ 无 ｛
         返回 1024 ＋ 文本偏移【纯串】
     ｝
     偏 ＝ 堆元【“文本总长”】
     文本偏移【纯串】＝ 偏
-    追加（文本池，纯串）
     暂 ＝ 分配内存（长度（纯串）× 4 ＋ 16）
     字长 ＝ 写内存文本（暂，0，纯串，假）
+    位 ＝ 0
+    循环 位 《 字长 ｛
+        写W字节（文本池，读内存整数（暂，位，1））
+        位 ＋＝ 1
+    ｝
     释放内存（暂）
     堆元【“文本总长”】＝ 偏 ＋ 字长
     返回 1024 ＋ 偏
@@ -714,7 +719,7 @@
     数文：文本，
     局索表：映射《文本，整数》，
     捕槽表：映射《文本，整数》，
-    文本池：文本【】，
+    文本池：整数【】，
     文本偏移：映射《文本，整数》，
     堆元：映射《文本，整数》
 ）｛
@@ -839,7 +844,7 @@
     局索表：映射《文本，整数》，
     捕槽表：映射《文本，整数》，
     变型表：映射《文本，文本》，
-    文本池：文本【】，
+    文本池：整数【】，
     文本偏移：映射《文本，整数》，
     堆元：映射《文本，整数》
 ）｛
@@ -881,7 +886,7 @@
     函：MIR函数，
     函索表：映射《文本，整数》，
     闭型基：整数，
-    文本池：文本【】，
+    文本池：整数【】，
     文本偏移：映射《文本，整数》，
     堆元：映射《文本，整数》
 ）-》 整数【】 ｛
@@ -1598,11 +1603,11 @@
     写ULEB128（表荷，函总数）
     写W段（流，4，表荷）
 
-    # 4. Memory Section (id=5): 64 页 (4MB) 线性内存
+    # 4. Memory Section (id=5): 128 页 (8MB) 线性内存
     存荷 ＝ 【】
     写ULEB128（存荷，1）
     写W字节（存荷，0）
-    写ULEB128（存荷，64）
+    写ULEB128（存荷，128）
     写W段（流，5，存荷）
 
     # 5. Export Section (id=7)
@@ -1666,26 +1671,15 @@
     写W段（流，10，码荷）
 
     # 8. Data Section (id=11): 静态 UTF-8 文本常量池位于偏移 1024
-    若 堆元【“文本总长”】》 0 ｛
+    若 长度（文本池）》 0 ｛
         数荷 ＝ 【】
         写ULEB128（数荷，1）
         写ULEB128（数荷，0）
         写W字节（数荷，65）
         写SLEB128（数荷，1024）
         写W字节（数荷，11）
-        串字节 ＝ 【】
-        遍历 串 在 文本池 ｛
-            暂 ＝ 分配内存（长度（串）× 4 ＋ 16）
-            字长 ＝ 写内存文本（暂，0，串，假）
-            位 ＝ 0
-            循环 位 《 字长 ｛
-                写W字节（串字节，读内存整数（暂，位，1））
-                位 ＋＝ 1
-            ｝
-            释放内存（暂）
-        ｝
-        写ULEB128（数荷，长度（串字节））
-        写W字节表（数荷，串字节）
+        写ULEB128（数荷，长度（文本池））
+        写W字节表（数荷，文本池）
         写W段（流，11，数荷）
     ｝
 
@@ -2017,7 +2011,7 @@
 # 2. 版本导出
 # ------------------------------------------------------------
 函数 ling_wasm_version（）-》 整数 ｛
-    串 ＝ “2.0.0-pure-ling-wasm”
+    串 ＝ “3.1.0-pure-ling-wasm”
     返回 __wasm_set_result（串，__wasm_str_len（串））
 ｝
 
@@ -3027,7 +3021,7 @@
 ｝
 
 流程 生成纯灵语自举WASM检查器（输出路径：文本 ＝ “playground/ling_selfhost_checker.wasm”）-》 文本 ｛
-    返回 写出WASM文件（纯灵语WASM检查器源码（），输出路径）
+    返回 写出WASM文件（纯灵语WASM检查器源码（）＋ “\n” ＋ 纯灵语WASM沙盒执行器源码（），输出路径）
 ｝
 
 # ============================================================
@@ -3324,7 +3318,7 @@ const fs = require('fs');
 测试 “WASM-4. v2.0 0%-Rust 纯灵语全功能游乐场 WASM：check(E0010/E2020/E2029) + MIR + 纯中文格式化 + SAP五阶段容错！” ｛
     输入：验收WASM全功能纯灵语游乐场引擎（）
     断言 包含（结果，“\"valid\":true”）
-    断言 包含（结果，“2.0.0-pure-ling-wasm”）
+    断言 包含（结果，“3.1.0-pure-ling-wasm”）
     断言 包含（结果，“\"ok1\":1”）
     断言 包含（结果，“\"hasMir\":true”）
     断言 包含（结果，“E2020”）
@@ -3566,4 +3560,69 @@ const fs = require('fs');
     输入：验收WASM位运算与幂运算（）
     断言 包含（结果，“\"valid\":true”）
     断言 包含（结果，“\"v\":312”）
+｝
+
+函数 验收WASM浏览器沙盒执行引擎（）-》 文本 ｛
+    生 ＝ 生成纯灵语自举WASM检查器（“playground/ling_selfhost_checker.wasm”）
+    若 ！开头是（生，“【WASM 1.0 二进制模块生成成功】”）｛
+        返回 生
+    ｝
+    脚本 ＝ 『
+const fs = require('fs');
+(async () => {
+  const bytes = fs.readFileSync('playground/ling_selfhost_checker.wasm');
+  const valid = WebAssembly.validate(bytes);
+  const mod = await WebAssembly.compile(bytes);
+  const enc = new TextEncoder();
+  const dec = new TextDecoder('utf-8');
+  function run(src, entry = '') {
+    const inst = new WebAssembly.Instance(mod, {});
+    const ex = inst.exports;
+    const write = (s) => {
+      const b = enc.encode(s);
+      const p = Number(ex.ling_wasm_alloc(BigInt(b.length + 1)));
+      if (b.length > 0) new Uint8Array(ex.memory.buffer, p, b.length).set(b);
+      return [BigInt(p), BigInt(b.length)];
+    };
+    const [sp, sl] = write(src);
+    const [ep, el] = write(entry);
+    ex.ling_wasm_run(sp, sl, ep, el);
+    const rp = Number(ex.ling_wasm_result_ptr());
+    const rl = Number(ex.ling_wasm_result_len());
+    return JSON.parse(dec.decode(new Uint8Array(ex.memory.buffer, rp, rl)));
+  }
+  const r1 = run('函数 斐（数：整数）-》 整数 ｛ 若 数 《＝ 1 ｛ 返回 数 ｝ 返回 斐（数 － 1）＋ 斐（数 － 2） ｝\n流程 主（）-》 整数 ｛ 打印（“你好灵语”）\n列 ＝ 过滤（【1，2，3，4】，函数（甲）｛ 返回 甲 ％ 2 ＝＝ 0 ｝）\n返回 斐（10）＋ 长度（列）× 10 ｝');
+  const r2 = run('结构 盒 ｛ 宽：小数，高：小数 ｝\n实现 盒 ｛ 函数 面积（自身）-》 小数 ｛ 返回 自身。宽 × 自身。高 ｝ ｝\n流程 主（）-》 文本 ｛ 乙 ＝ 盒 ｛ 宽：3.0，高：4.0 ｝\n返回 “面积＝【【乙。面积（）】】” ｝');
+  const r3 = run('函数 翻倍（甲：整数）-》 整数 ｛ 返回 甲 × 2 ｝\n测试 “乘二” ｛ 输入：翻倍（21）\n断言 结果 ＝＝ 42 ｝', '__tests__');
+  const r4 = run('流程 主（）-》 整数 ｛ 循环 1 ｛ 数 ＝ 1 ｝\n返回 0 ｝');
+  console.log(JSON.stringify({
+    valid,
+    r1_ok: r1.ok, r1_val: r1.value, r1_out: r1.stdout[0],
+    r2_ok: r2.ok, r2_val: r2.value,
+    r3_ok: r3.ok, r3_pass: r3.tests[0] && r3.tests[0].ok,
+    r4_guarded: !r4.ok && r4.error.includes('自动中止')
+  }));
+})();
+』
+    写文件（“dist/verify_wasm_v7.js”，脚本）
+    若 加载动态库（“msvcrt.dll”）！＝ 0 ｛
+        调动态库（“msvcrt.dll”，“system”，“整数”，【“node dist\\verify_wasm_v7.js > dist\\verify_wasm_v7.out”】，【“文本”】）
+    ｝ 否则 ｛
+        标库 ＝ “libc.so.6”
+        若 加载动态库（“libSystem.B.dylib”）！＝ 0 ｛ 标库 ＝ “libSystem.B.dylib” ｝
+        调动态库（标库，“system”，“整数”，【“node dist/verify_wasm_v7.js > dist/verify_wasm_v7.out”】，【“文本”】）
+    ｝
+    若 ！文件存在（“dist/verify_wasm_v7.out”）｛ 返回 “WASM7_NODE_FAIL” ｝
+    返回 读文件（“dist/verify_wasm_v7.out”）
+｝
+
+测试 “WASM-7. v3.1 0%-Rust 纯灵语浏览器沙盒执行引擎 ling_wasm_run：递归/闭包/打印/插值/测试块/死循环护栏！” ｛
+    输入：验收WASM浏览器沙盒执行引擎（）
+    断言 包含（结果，“\"valid\":true”）
+    断言 包含（结果，“\"r1_ok\":true”）
+    断言 包含（结果，“\"r1_val\":\"75\"”）
+    断言 包含（结果，“你好灵语”）
+    断言 包含（结果，“\"r2_val\":\"面积＝12.0\"”）
+    断言 包含（结果，“\"r3_pass\":true”）
+    断言 包含（结果，“\"r4_guarded\":true”）
 ｝
