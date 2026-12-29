@@ -140,7 +140,7 @@
                 调动态库（“msvcrt.dll”，“system”，“整数”，【“cmd /c copy /y "” ＋ 单档 ＋ “" "” ＋ win目 ＋ “\\” ＋ 单档 ＋ “" >nul”】，【“文本”】）
             ｝
         ｝
-        遍历 目录 在 【“stdlib”，“bootstrap”，“docs”，“examples”，“playground”】｛
+        遍历 目录 在 【“stdlib”，“bootstrap”，“docs”，“examples”，“apps”，“playground”】｛
             若 长度（列目录（目录））》 0 ｛
                 调动态库（“msvcrt.dll”，“system”，“整数”，【“cmd /c xcopy /e /i /q /y "” ＋ 目录 ＋ “" "” ＋ win目 ＋ “\\” ＋ 目录 ＋ “" >nul”】，【“文本”】）
             ｝
@@ -150,7 +150,7 @@
         若 加载动态库（“libSystem.B.dylib”）！＝ 0 ｛ 标库 ＝ “libSystem.B.dylib” ｝
         调动态库（标库，“system”，“整数”，【“rm -rf '” ＋ 目标目 ＋ “' && mkdir -p '” ＋ 目标目 ＋ “' && cp '” ＋ 原生驱动路径 ＋ “' '” ＋ 目标目 ＋ “/ling' && chmod +x '” ＋ 目标目 ＋ “/ling'”】，【“文本”】）
         调动态库（标库，“system”，“整数”，【“cp -f README.md LICENSE .env.example '” ＋ 目标目 ＋ “/' 2>/dev/null || true”】，【“文本”】）
-        调动态库（标库，“system”，“整数”，【“cp -r stdlib bootstrap docs examples playground '” ＋ 目标目 ＋ “/'”】，【“文本”】）
+        调动态库（标库，“system”，“整数”，【“cp -r stdlib bootstrap docs examples apps playground '” ＋ 目标目 ＋ “/'”】，【“文本”】）
     ｝
     生成发行版清单（版本，目标目 ＋ “/release_manifest.json”，平台标识）
     返回 “【0%-Rust 纯灵语统一发行包组装成功】” ＋ 目标目

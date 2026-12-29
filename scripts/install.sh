@@ -43,8 +43,8 @@ mkdir -p "$INSTALL_DIR" "$BIN_LINK_DIR"
 cp -f dist/ling "$INSTALL_DIR/ling"
 chmod +x "$INSTALL_DIR/ling"
 cp -f .env.example README.md LICENSE "$INSTALL_DIR/" 2>/dev/null || true
-rm -rf "$INSTALL_DIR/docs" "$INSTALL_DIR/examples" "$INSTALL_DIR/playground" "$INSTALL_DIR/stdlib" "$INSTALL_DIR/bootstrap"
-cp -r docs examples playground stdlib bootstrap "$INSTALL_DIR/"
+rm -rf "$INSTALL_DIR/docs" "$INSTALL_DIR/examples" "$INSTALL_DIR/apps" "$INSTALL_DIR/playground" "$INSTALL_DIR/stdlib" "$INSTALL_DIR/bootstrap"
+cp -r docs examples apps playground stdlib bootstrap "$INSTALL_DIR/"
 ln -sf "$INSTALL_DIR/ling" "$BIN_LINK_DIR/ling"
 
 echo "[3/3] 0%-Rust 安装完成！"

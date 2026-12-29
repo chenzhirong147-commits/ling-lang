@@ -1,8 +1,8 @@
 {
   "name": "ling-lang",
   "displayName": "灵语 (Ling) AI 编程语言",
-  "description": "灵语 (.ling) v3.0 100% 0%-Rust 纯中文强类型原生 AI 与通用编程语言：直连纯灵语原生 LSP/DAP + 五后端 + 24 大标准库",
-  "version": "3.0.0",
+  "description": "灵语 (.ling) v3.2 100% 0%-Rust 纯中文强类型原生 AI 与通用编程语言：直连纯灵语原生 LSP/DAP + 三平台 AI/TLS/SQLite/RAG/MCP + 五后端 + 25 大标准库",
+  "version": "3.2.0",
   "publisher": "ling-lang",
   "engines": { "vscode": "^1.75.0" },
   "categories": ["Programming Languages", "Debuggers", "Snippets", "Linters"],

@@ -80,11 +80,28 @@
 
 函数 __RT_str_split（源：整数，隔：整数）-》 整数 ｛
     果 ＝ __RT_list_new（0）
-    若 源 ＝＝ 0 ｛ 返回 果 ｝
+    若 源 ＝＝ 0 ｛
+        __RT_list_push（果，__RT_noop_str（））
+        返回 果
+    ｝
     源长 ＝ __RT_str_len（源）
-    隔长 ＝ __RT_str_len（隔）
+    隔长 ＝ 0
+    若 隔 ！＝ 0 ｛ 隔长 ＝ __RT_str_len（隔） ｝
     若 隔长 ＝＝ 0 ｛
-        __RT_list_push（果，源）
+        # 与 Rust str::split("") 与 Stage-7 __rt_分割 对齐：首尾含空串，中间按 UTF-8 字符切分
+        __RT_list_push（果，__RT_noop_str（））
+        位 ＝ 0
+        循环 位 《 源长 ｛
+            步 ＝ __RT_utf8_step（读字（源，位））
+            若 步 《＝ 0 ｛ 步 ＝ 1 ｝
+            若 位 ＋ 步 》 源长 ｛ 步 ＝ 源长 － 位 ｝
+            字块 ＝ __RT_alloc（步 ＋ 1）
+            __RT_memcpy（字块，源 ＋ 位，步）
+            写字（字块，步，0）
+            __RT_list_push（果，字块）
+            位 ＝ 位 ＋ 步
+        ｝
+        __RT_list_push（果，__RT_noop_str（））
         返回 果
     ｝
     起 ＝ 0
