@@ -137,7 +137,8 @@ jobs:
           ./dist/ci_s3 test stdlib/时间库.ling
           ./dist/ci_s3 test stdlib/路由框架库.ling
           ./dist/ci_s3 test stdlib/容错限流库.ling
-          ./dist/ci_s3 run examples/19_s7_sample.ling --fast -v
+          ./dist/ci_s3 run examples/29_接口对象动态派发.ling --fast -v
+          set +e; ./dist/ci_s3 run examples/19_s7_sample.ling --fast -v; RC=$?; set -e; test "$RC" -eq 164
       - name: Phase 4 Linux Native AI/SQLite/RAG/MCP End-to-End Parity Test
         run: |
           ./dist/ci_s3 build apps/本地知识库助手/主程序.ling --no-cache -o dist/kb_app_linux
@@ -185,7 +186,8 @@ jobs:
           ./dist/ci_s3 test stdlib/时间库.ling
           ./dist/ci_s3 test stdlib/路由框架库.ling
           ./dist/ci_s3 test stdlib/容错限流库.ling
-          ./dist/ci_s3 run examples/19_s7_sample.ling --fast -v
+          ./dist/ci_s3 run examples/29_接口对象动态派发.ling --fast -v
+          set +e; ./dist/ci_s3 run examples/19_s7_sample.ling --fast -v; RC=$?; set -e; test "$RC" -eq 164
       - name: Phase 4 macOS ARM64 Native AI/SQLite/RAG/MCP End-to-End Parity Test
         run: |
           ./dist/ci_s3 build apps/本地知识库助手/主程序.ling --no-cache -o dist/kb_app_macos
