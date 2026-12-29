@@ -106,13 +106,7 @@ jobs:
           chmod +x bootstrap/seed/ling_linux_x64
           mkdir -p dist
           ./bootstrap/seed/ling_linux_x64 --version
-          ./bootstrap/seed/ling_linux_x64 build bootstrap/灵语全量自举驱动.ling --no-cache -o dist/ci_s2 || {
-            echo "=== LINUX CRASH DIAGNOSTIC ==="
-            ulimit -s || true
-            sudo apt-get update -qq && sudo apt-get install -y -qq gdb >/dev/null 2>&1 || true
-            gdb -batch -ex "run build bootstrap/灵语全量自举驱动.ling --no-cache -o dist/ci_s2" -ex "info reg" -ex "x/8i \$rip" -ex "set \$f = \$rbp" -ex "set \$i = 0" -ex "while (\$i < 40 && \$f != 0 && \$f > 0x7fff00000000)" -ex "printf \"#%d rbp=%p ret=%p\\n\", \$i, \$f, *(void**)(\$f+8)" -ex "set \$f = *(void**)\$f" -ex "set \$i = \$i + 1" -ex "end" ./bootstrap/seed/ling_linux_x64 || true
-            exit 1
-          }
+          ./bootstrap/seed/ling_linux_x64 build bootstrap/灵语全量自举驱动.ling --no-cache -o dist/ci_s2
           chmod +x dist/ci_s2
           ./dist/ci_s2 build bootstrap/灵语全量自举驱动.ling --no-cache -o dist/ci_s3
           chmod +x dist/ci_s3
@@ -127,12 +121,7 @@ jobs:
           ./dist/ci_s3 check-dir stdlib
           ./dist/ci_s3 check-dir bootstrap
           ./dist/ci_s3 check-dir apps/本地知识库助手
-          ./dist/ci_s3 test examples/04_回归测试示例.ling --mock || {
-            echo "=== LINUX TEST CRASH DIAGNOSTIC ==="
-            sudo apt-get update -qq && sudo apt-get install -y -qq gdb >/dev/null 2>&1 || true
-            gdb -batch -ex "run test examples/04_回归测试示例.ling --mock" -ex "info reg" -ex "x/8i \$rip" -ex "bt 20" ./dist/ci_s3 || true
-            exit 1
-          }
+          ./dist/ci_s3 test examples/04_回归测试示例.ling --mock
           ./dist/ci_s3 test examples/06_循环与模块引入.ling
           ./dist/ci_s3 test examples/12_智能计算器.ling
           ./dist/ci_s3 test examples/18_v07方法泛型代数枚举与并发.ling
@@ -164,18 +153,8 @@ jobs:
         run: |
           chmod +x bootstrap/seed/ling_macos_arm64
           mkdir -p dist
-          ./bootstrap/seed/ling_macos_arm64 --version || {
-            echo "=== MACOS CRASH DIAGNOSTIC ==="
-            codesign -dvvv bootstrap/seed/ling_macos_arm64 2>&1 || true
-            otool -l bootstrap/seed/ling_macos_arm64 | head -n 90 || true
-            lldb -b -o "run --version" -k "register read" -k "disassemble --pc -c 8" -k "bt 20" -- ./bootstrap/seed/ling_macos_arm64 2>&1 || true
-            exit 1
-          }
-          ./bootstrap/seed/ling_macos_arm64 build bootstrap/灵语全量自举驱动.ling --no-cache -o dist/ci_s2 || {
-            echo "=== MACOS BUILD CRASH DIAGNOSTIC ==="
-            lldb -b -o "run build bootstrap/灵语全量自举驱动.ling --no-cache -o dist/ci_s2" -k "register read" -k "disassemble --pc -c 8" -k "bt 20" -- ./bootstrap/seed/ling_macos_arm64 2>&1 || true
-            exit 1
-          }
+          ./bootstrap/seed/ling_macos_arm64 --version
+          ./bootstrap/seed/ling_macos_arm64 build bootstrap/灵语全量自举驱动.ling --no-cache -o dist/ci_s2
           chmod +x dist/ci_s2
           ./dist/ci_s2 build bootstrap/灵语全量自举驱动.ling --no-cache -o dist/ci_s3
           chmod +x dist/ci_s3
@@ -190,11 +169,7 @@ jobs:
           ./dist/ci_s3 check-dir stdlib
           ./dist/ci_s3 check-dir bootstrap
           ./dist/ci_s3 check-dir apps/本地知识库助手
-          ./dist/ci_s3 test examples/04_回归测试示例.ling --mock || {
-            echo "=== MACOS TEST CRASH DIAGNOSTIC ==="
-            lldb -b -o "run test examples/04_回归测试示例.ling --mock" -k "register read" -k "disassemble --pc -c 8" -k "bt 20" -- ./dist/ci_s3 2>&1 || true
-            exit 1
-          }
+          ./dist/ci_s3 test examples/04_回归测试示例.ling --mock
           ./dist/ci_s3 test examples/06_循环与模块引入.ling
           ./dist/ci_s3 test examples/12_智能计算器.ling
           ./dist/ci_s3 test examples/18_v07方法泛型代数枚举与并发.ling
