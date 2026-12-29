@@ -105,6 +105,8 @@
 ｝
 
 函数 生成发行版清单（版本：文本 ＝ “3.0.0”，输出路径：文本 ＝ “dist/release_manifest.json”，平台标识：文本 ＝ “win64”）-》 文本 ｛
+    主程 ＝ “ling”
+    若 开头是（平台标识，“win”）｛ 主程 ＝ “ling.exe” ｝
     清单 ＝ 映射 ｛
         “name”：“ling-lang”，
         “version”：版本，
@@ -113,7 +115,7 @@
         “selfhost_level”：“100% 0%-Rust Full Native CLI + 0%-Rust Pure-Ling WASM Playground”，
         “backends”：“Win64 PE32+ (CONSOLE/WINDOWS_GUI) / Linux x86-64 ELF64 / ARM64 macOS Mach-O / Linux AArch64 ELF64 / WebAssembly 1.0”，
         “wasm_selfhost”：“playground/ling_selfhost_checker.wasm”，
-        “native_cli”：“ling.exe”，
+        “native_cli”：主程，
         “bootstrap_modules”：转文本（长度（列目录（“bootstrap”））），
         “stdlib_modules”：转文本（长度（列目录（“stdlib”）））
     ｝

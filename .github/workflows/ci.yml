@@ -1,4 +1,4 @@
-name: CI (100% 0%-Rust Pure-Ling Self-Hosted)
+name: CI (100% 0%-Rust Pure-Ling Self-Hosted · Win64 / Linux x64 / macOS ARM64)
 
 on:
   push:
@@ -10,7 +10,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: 3-Stage 0%-Rust Byte-Exact Fixed-Point Bootstrap (Stage-1 -> Stage-2 == Stage-3)
+      - name: 3-Stage 0%-Rust Byte-Exact Fixed-Point Bootstrap (Win64 PE32+)
         shell: pwsh
         run: |
           $seed = "bootstrap/seed/ling_win64.exe"
@@ -61,16 +61,14 @@ jobs:
             @("bootstrap/灵语类型检查器.ling"),
             @("bootstrap/灵语包管理器.ling"),
             @("bootstrap/灵语文档生成器.ling"),
-            @("bootstrap/灵语构建打包器.ling"),
-            @("bootstrap/灵语ELF后端.ling"),
-            @("bootstrap/灵语ARM64后端.ling")
+            @("bootstrap/灵语构建打包器.ling")
           )
           foreach ($s in $suites) {
             Write-Host "=== Testing $($s -join ' ') ==="
             & .\dist\ci_s3.exe test @s
             if ($LASTEXITCODE -ne 0) { exit 1 }
           }
-      - name: Smoke test 0%-Rust multi-backend builds (--gui, elf, arm64, wasm) & --fast run
+      - name: Smoke test 0%-Rust multi-backend builds (--gui, elf, arm64, elf-arm64, wasm) & --fast run
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist/ci-smoke | Out-Null
@@ -80,7 +78,78 @@ jobs:
           .\dist\ci_s3.exe build examples/19_s7_sample.ling --backend wasm -o dist/ci-smoke/demo.wasm
           .\dist\ci_s3.exe build examples/19_s7_sample.ling --backend elf -o dist/ci-smoke/demo.elf
           .\dist\ci_s3.exe build examples/19_s7_sample.ling --backend arm64 -o dist/ci-smoke/demo.macho
+          .\dist\ci_s3.exe build examples/19_s7_sample.ling --backend elf-arm64 -o dist/ci-smoke/demo_arm64.elf
+          .\dist\ci_s3.exe build bootstrap/灵语全量自举驱动.ling --backend elf64 --no-cache -o dist/ci-smoke/cross_linux_x64
+          .\dist\ci_s3.exe build bootstrap/灵语全量自举驱动.ling --backend macho-arm64 --no-cache -o dist/ci-smoke/cross_macos_arm64
           .\dist\ci_s3.exe run examples/19_s7_sample.ling --fast -v
+
+  selfhost-linux-x64:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 3-Stage 0%-Rust Byte-Exact Fixed-Point Bootstrap (Linux x86-64 ELF64)
+        run: |
+          chmod +x bootstrap/seed/ling_linux_x64
+          mkdir -p dist
+          ./bootstrap/seed/ling_linux_x64 --version
+          ./bootstrap/seed/ling_linux_x64 build bootstrap/灵语全量自举驱动.ling --no-cache -o dist/ci_s2
+          chmod +x dist/ci_s2
+          ./dist/ci_s2 build bootstrap/灵语全量自举驱动.ling --no-cache -o dist/ci_s3
+          chmod +x dist/ci_s3
+          H2=$(sha256sum dist/ci_s2 | awk '{print $1}')
+          H3=$(sha256sum dist/ci_s3 | awk '{print $1}')
+          echo "Linux Stage-2 SHA256: $H2"
+          echo "Linux Stage-3 SHA256: $H3"
+          if [ "$H2" != "$H3" ]; then echo "Linux fixed-point mismatch!"; exit 1; fi
+      - name: Check all directories & run core tests on Linux x86-64 (0%-Rust native)
+        run: |
+          ./dist/ci_s3 check-dir examples
+          ./dist/ci_s3 check-dir stdlib
+          ./dist/ci_s3 check-dir bootstrap
+          ./dist/ci_s3 test examples/04_回归测试示例.ling --mock
+          ./dist/ci_s3 test examples/06_循环与模块引入.ling
+          ./dist/ci_s3 test examples/12_智能计算器.ling
+          ./dist/ci_s3 test examples/18_v07方法泛型代数枚举与并发.ling
+          ./dist/ci_s3 test examples/20_v23接口可见性位运算与新标准库.ling
+          ./dist/ci_s3 test stdlib/加密编码库.ling
+          ./dist/ci_s3 test stdlib/时间库.ling
+          ./dist/ci_s3 test stdlib/路由框架库.ling
+          ./dist/ci_s3 test stdlib/容错限流库.ling
+          ./dist/ci_s3 run examples/19_s7_sample.ling --fast -v
+
+  selfhost-macos-arm64:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 3-Stage 0%-Rust Byte-Exact Fixed-Point Bootstrap (macOS Apple Silicon ARM64 Mach-O)
+        run: |
+          chmod +x bootstrap/seed/ling_macos_arm64
+          mkdir -p dist
+          ./bootstrap/seed/ling_macos_arm64 --version
+          ./bootstrap/seed/ling_macos_arm64 build bootstrap/灵语全量自举驱动.ling --no-cache -o dist/ci_s2
+          chmod +x dist/ci_s2
+          ./dist/ci_s2 build bootstrap/灵语全量自举驱动.ling --no-cache -o dist/ci_s3
+          chmod +x dist/ci_s3
+          H2=$(shasum -a 256 dist/ci_s2 | awk '{print $1}')
+          H3=$(shasum -a 256 dist/ci_s3 | awk '{print $1}')
+          echo "macOS Stage-2 SHA256: $H2"
+          echo "macOS Stage-3 SHA256: $H3"
+          if [ "$H2" != "$H3" ]; then echo "macOS fixed-point mismatch!"; exit 1; fi
+      - name: Check all directories & run core tests on macOS ARM64 (0%-Rust native)
+        run: |
+          ./dist/ci_s3 check-dir examples
+          ./dist/ci_s3 check-dir stdlib
+          ./dist/ci_s3 check-dir bootstrap
+          ./dist/ci_s3 test examples/04_回归测试示例.ling --mock
+          ./dist/ci_s3 test examples/06_循环与模块引入.ling
+          ./dist/ci_s3 test examples/12_智能计算器.ling
+          ./dist/ci_s3 test examples/18_v07方法泛型代数枚举与并发.ling
+          ./dist/ci_s3 test examples/20_v23接口可见性位运算与新标准库.ling
+          ./dist/ci_s3 test stdlib/加密编码库.ling
+          ./dist/ci_s3 test stdlib/时间库.ling
+          ./dist/ci_s3 test stdlib/路由框架库.ling
+          ./dist/ci_s3 test stdlib/容错限流库.ling
+          ./dist/ci_s3 run examples/19_s7_sample.ling --fast -v
 
   wasm-playground-and-vscode:
     runs-on: ubuntu-latest
@@ -89,8 +158,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
-      - name: Verify 0%-Rust Pure-Ling WASM Playground (6 APIs incl. ling_wasm_run) & VS Code Extension
+      - name: Verify Seed Checksums, 0%-Rust WASM Playground (6 APIs incl. ling_wasm_run) & VS Code Extension
         run: |
+          (cd bootstrap/seed && sha256sum -c SHA256SUMS.txt)
           node --check editors/vscode-ling/extension.js
           node -e '
             const fs = require("fs");

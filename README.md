@@ -10,7 +10,7 @@
 ### -1. v3.0 100% 0%-Rust 全栈脱壳闭环
 - **全量语义检查与原生 GUI 子系统对齐**：[bootstrap/灵语类型检查器.ling](bootstrap/灵语类型检查器.ling) 补齐全部 33 项 `E20xx` 语义检查（`examples/` + `stdlib/` + `bootstrap/` 78 文件 0 错误吃狗粮通过）；[bootstrap/灵语Stage7全自举编译器.ling](bootstrap/灵语Stage7全自举编译器.ling) 新增 `--gui`（PE32+ `WINDOWS_GUI=2` 无黑框）与 `--console`（`CONSOLE=3`）子系统切换，彻底告别 `libling_rt.a` 与 `rust-lld`。
 - **纯 `.ling` AI 运行时全参数打通**：[bootstrap/灵语解释器.ling](bootstrap/灵语解释器.ling)、[bootstrap/灵语服务与CLI.ling](bootstrap/灵语服务与CLI.ling) 与 [bootstrap/灵语全量自举驱动.ling](bootstrap/灵语全量自举驱动.ling) 完整支持 `--mock`（结构化 Schema 确定性合成）、`--trace`、`--stream`、`--cache`、真实 Chunked SSE 与 `--cors`，以及跨平台 `--fast` 自动原生后端缓存直跑。
-- **单一 0%-Rust 主程序 + VS Code v3.0 + 纯 `.ling` 打包器 + 0%-Rust Playground/CI**：`ling` 直接由三阶段字节级不动点自举的 0%-Rust 原生驱动交付；VS Code 扩展（v3.0.0）直连 `ling lsp` / `ling debug`；[bootstrap/灵语构建打包器.ling](bootstrap/灵语构建打包器.ling) 跨平台组装统一发行包；Playground 移除 `ling_wasm.wasm` 残留，CI/Release 全面切至零 Rust 工具链的自举种子链。
+- **单一 0%-Rust 主程序 + 四大平台自举种子 + 三平台 CI/Release**：`ling` 直接由三阶段字节级不动点自举的 0%-Rust 原生驱动交付；[bootstrap/seed/](bootstrap/seed/) 已内置 **Windows x64 PE32+ (`ling_win64.exe`)、Linux x86-64 ELF64 (`ling_linux_x64`)、macOS Apple Silicon ARM64 Mach-O (`ling_macos_arm64`) 与 Linux AArch64 ELF64 (`ling_linux_arm64`)** 四大零依赖自举种子；VS Code 扩展（v3.0.0）直连 `ling lsp` / `ling debug`；[bootstrap/灵语构建打包器.ling](bootstrap/灵语构建打包器.ling) 与 [scripts/install.sh](scripts/install.sh) 全程零 Rust 依赖，CI/Release 全面覆盖 Win64 / Linux x64 / macOS ARM64 三平台自动化自举与打包。
 
 ### 0. v2.3 语言核心跃升与全栈自举 100% 对齐
 - **接口（Trait）与泛型约束**：支持 `接口 可评分 ｛ 函数 取分数（自身）-》 整数 ... ｝`（含默认方法继承）、`实现 接口 为 结构` 与泛型接口约束 `《项：可评分》`（编译期 E2040/E2041/E2042 精确校验）。
