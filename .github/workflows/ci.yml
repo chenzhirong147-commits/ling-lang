@@ -126,7 +126,12 @@ jobs:
           ./dist/ci_s3 check-dir stdlib
           ./dist/ci_s3 check-dir bootstrap
           ./dist/ci_s3 check-dir apps/本地知识库助手
-          ./dist/ci_s3 test examples/04_回归测试示例.ling --mock
+          ./dist/ci_s3 test examples/04_回归测试示例.ling --mock || {
+            echo "=== LINUX TEST CRASH DIAGNOSTIC ==="
+            sudo apt-get update -qq && sudo apt-get install -y -qq gdb >/dev/null 2>&1 || true
+            gdb -batch -ex "run test examples/04_回归测试示例.ling --mock" -ex "info reg" -ex "x/8i \$rip" -ex "bt 20" ./dist/ci_s3 || true
+            exit 1
+          }
           ./dist/ci_s3 test examples/06_循环与模块引入.ling
           ./dist/ci_s3 test examples/12_智能计算器.ling
           ./dist/ci_s3 test examples/18_v07方法泛型代数枚举与并发.ling
@@ -183,7 +188,11 @@ jobs:
           ./dist/ci_s3 check-dir stdlib
           ./dist/ci_s3 check-dir bootstrap
           ./dist/ci_s3 check-dir apps/本地知识库助手
-          ./dist/ci_s3 test examples/04_回归测试示例.ling --mock
+          ./dist/ci_s3 test examples/04_回归测试示例.ling --mock || {
+            echo "=== MACOS TEST CRASH DIAGNOSTIC ==="
+            lldb -b -o "run test examples/04_回归测试示例.ling --mock" -k "register read" -k "disassemble --pc -c 8" -k "bt 20" -- ./dist/ci_s3 2>&1 || true
+            exit 1
+          }
           ./dist/ci_s3 test examples/06_循环与模块引入.ling
           ./dist/ci_s3 test examples/12_智能计算器.ling
           ./dist/ci_s3 test examples/18_v07方法泛型代数枚举与并发.ling
