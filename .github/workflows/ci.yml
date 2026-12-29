@@ -105,7 +105,12 @@ jobs:
           chmod +x bootstrap/seed/ling_linux_x64
           mkdir -p dist
           ./bootstrap/seed/ling_linux_x64 --version
-          ./bootstrap/seed/ling_linux_x64 build bootstrap/灵语全量自举驱动.ling --no-cache -o dist/ci_s2
+          ./bootstrap/seed/ling_linux_x64 build bootstrap/灵语全量自举驱动.ling --no-cache -o dist/ci_s2 || {
+            echo "=== LINUX CRASH DIAGNOSTIC ==="
+            sudo apt-get update -qq && sudo apt-get install -y -qq gdb >/dev/null 2>&1 || true
+            gdb -batch -ex "run build bootstrap/灵语全量自举驱动.ling --no-cache -o dist/ci_s2" -ex "info reg" -ex "x/8i \$rip" -ex "x/16gx \$rsp" -ex "bt 10" ./bootstrap/seed/ling_linux_x64 || true
+            exit 1
+          }
           chmod +x dist/ci_s2
           ./dist/ci_s2 build bootstrap/灵语全量自举驱动.ling --no-cache -o dist/ci_s3
           chmod +x dist/ci_s3
@@ -151,7 +156,13 @@ jobs:
         run: |
           chmod +x bootstrap/seed/ling_macos_arm64
           mkdir -p dist
-          ./bootstrap/seed/ling_macos_arm64 --version
+          ./bootstrap/seed/ling_macos_arm64 --version || {
+            echo "=== MACOS CRASH DIAGNOSTIC ==="
+            codesign -dvvv bootstrap/seed/ling_macos_arm64 2>&1 || true
+            otool -l bootstrap/seed/ling_macos_arm64 | head -n 90 || true
+            lldb -b -o "run --version" -o "register read" -o "disassemble --pc -c 8" -o "bt 10" -- ./bootstrap/seed/ling_macos_arm64 2>&1 || true
+            exit 1
+          }
           ./bootstrap/seed/ling_macos_arm64 build bootstrap/灵语全量自举驱动.ling --no-cache -o dist/ci_s2
           chmod +x dist/ci_s2
           ./dist/ci_s2 build bootstrap/灵语全量自举驱动.ling --no-cache -o dist/ci_s3
