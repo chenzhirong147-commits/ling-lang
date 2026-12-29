@@ -5,7 +5,12 @@
 >
 > 📖 **完整学习文档**：[《灵语语法手册与学习指南》](docs/语法手册.md) · [0%-Rust 纯灵语全功能 WASM 在线编译器 Playground](playground/index.html)
 
-## 核心里程碑（v3.0.0 · 100% 0%-Rust 彻底脱壳）
+## 核心里程碑（v3.1.0 · 100% 0%-Rust 全栈自举 + 原生直编测试 + 元组解构）
+
+### -2. v3.1 编译器稳健性与语言表达力升级
+- **原生直编测试模式（`ling test --native`）**：[bootstrap/灵语全量自举驱动.ling](bootstrap/灵语全量自举驱动.ling) 与 [bootstrap/灵语中间表示.ling](bootstrap/灵语中间表示.ling) 新增原生 `断言` 降级与 `--native`/`-n`（支持 `-k`/`--filter` 过滤与 `.ling_cache` 增量缓存），突破解释器 50 万步上限，支持在 Win64 / Linux / macOS 秒级直编实跑 `灵语中间表示`（7/7）、`灵语WASM后端`（7/7）、`灵语ELF后端`（6/6）、`灵语ARM64后端`（5/5）等重型自举测试套件。
+- **全栈元组与多值解构**：词法/AST/语法/类型检查/解释器/VM/MIR/全平台原生后端统一支持元组字面量与类型 `（整数，文本）`、数字字段访问 `对。0`/`对。1`、嵌套解构 `（号，（名，分））＝ ...`、通配符 `_`、同步交换 `（甲，乙）＝ （乙，甲）`、常量解构 `常量 （甲，乙）＝ ...`、列表解构 `【一，二】＝ ...` 与 `遍历 （键，值） 在 列表` 解构循环（见 [examples/25_元组解构与原生测试.ling](examples/25_元组解构与原生测试.ling)）。
+- **闭包精确类型传播与作用域 Arena 逃逸保护**：修复 MIR 中闭包形参/返回类型退化及 `调闭包` 硬编码返回 `整数` 导致的跨容器崩溃（`ARM64-5` 原生实跑通过）；[bootstrap/灵语Stage7全自举编译器.ling](bootstrap/灵语Stage7全自举编译器.ling) 新增 `提升对象`/`逃逸保留` 递归降深原语，并使 `离开作用域` 自动保护 `保活根` 及其可达子堆块，杜绝作用域退出 UAF。
 
 ### -1. v3.0 100% 0%-Rust 全栈脱壳闭环
 - **全量语义检查与原生 GUI 子系统对齐**：[bootstrap/灵语类型检查器.ling](bootstrap/灵语类型检查器.ling) 补齐全部 33 项 `E20xx` 语义检查（`examples/` + `stdlib/` + `bootstrap/` 78 文件 0 错误吃狗粮通过）；[bootstrap/灵语Stage7全自举编译器.ling](bootstrap/灵语Stage7全自举编译器.ling) 新增 `--gui`（PE32+ `WINDOWS_GUI=2` 无黑框）与 `--console`（`CONSOLE=3`）子系统切换，彻底告别 `libling_rt.a` 与 `rust-lld`。
@@ -59,11 +64,12 @@ ling build examples/19_s7_sample.ling --backend elf -o dist/demo_linux_x64.elf
 ling build examples/19_s7_sample.ling --backend arm64 -o dist/demo_macos_arm64.macho
 ling build examples/19_s7_sample.ling --backend elf-arm64 -o dist/demo_linux_arm64.elf
 
-# 3. 运行核心自举测试矩阵
-ling test bootstrap/灵语Stage7全自举编译器.ling
-ling test bootstrap/灵语WASM后端.ling
-ling test bootstrap/灵语ELF后端.ling
-ling test bootstrap/灵语ARM64后端.ling
+# 3. 运行核心自举测试矩阵（支持 --native 原生直编秒级实跑与 -k 过滤）
+ling test examples/25_元组解构与原生测试.ling --native -v
+ling test bootstrap/灵语中间表示.ling --native
+ling test bootstrap/灵语WASM后端.ling --native
+ling test bootstrap/灵语ELF后端.ling --native
+ling test bootstrap/灵语ARM64后端.ling --native
 ling test bootstrap/灵语构建打包器.ling
 ```
 
