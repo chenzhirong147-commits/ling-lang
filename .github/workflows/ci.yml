@@ -35,6 +35,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
           .\dist\ci_s3.exe check-dir bootstrap
           if ($LASTEXITCODE -ne 0) { exit 1 }
+          .\dist\ci_s3.exe check-dir apps/本地知识库助手
+          if ($LASTEXITCODE -ne 0) { exit 1 }
       - name: Run 0%-Rust test suites (incl. --mock, stdlib, multi-backend & Stage-7)
         shell: pwsh
         run: |
@@ -51,6 +53,9 @@ jobs:
             @("examples/25_元组解构与原生测试.ling", "--diff"),
             @("examples/26_三引擎差分一致性验收.ling", "--diff"),
             @("examples/27_双轨标点与安全JSON路径.ling", "--diff"),
+            @("stdlib/智能体库.ling", "--diff"),
+            @("apps/本地知识库助手/主程序.ling", "--diff"),
+            @("bootstrap/灵语服务与CLI.ling", "--native", "-k", "CLI-6"),
             @("bootstrap/灵语中间表示.ling", "--native"),
             @("bootstrap/灵语ELF后端.ling", "--native"),
             @("bootstrap/灵语ARM64后端.ling", "--native"),
@@ -121,6 +126,7 @@ jobs:
           ./dist/ci_s3 test examples/25_元组解构与原生测试.ling --diff
           ./dist/ci_s3 test examples/26_三引擎差分一致性验收.ling --diff
           ./dist/ci_s3 test examples/27_双轨标点与安全JSON路径.ling --diff
+          ./dist/ci_s3 test stdlib/智能体库.ling --diff
           ./dist/ci_s3 test stdlib/加密编码库.ling
           ./dist/ci_s3 test stdlib/时间库.ling
           ./dist/ci_s3 test stdlib/路由框架库.ling
@@ -158,6 +164,7 @@ jobs:
           ./dist/ci_s3 test examples/25_元组解构与原生测试.ling --diff
           ./dist/ci_s3 test examples/26_三引擎差分一致性验收.ling --diff
           ./dist/ci_s3 test examples/27_双轨标点与安全JSON路径.ling --diff
+          ./dist/ci_s3 test stdlib/智能体库.ling --diff
           ./dist/ci_s3 test stdlib/加密编码库.ling
           ./dist/ci_s3 test stdlib/时间库.ling
           ./dist/ci_s3 test stdlib/路由框架库.ling

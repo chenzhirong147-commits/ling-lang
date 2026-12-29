@@ -5,9 +5,12 @@
 >
 > 📖 **完整学习文档**：[《灵语语法手册与学习指南》](docs/语法手册.md) · [0%-Rust 纯灵语全功能 WASM 在线编译器 Playground](playground/index.html)
 
-## 核心里程碑（v3.2.0 · 双轨标点 + 安全嵌套 JSON 路径 + 模块化 Stage-7 + 三引擎差分测试）
+## 核心里程碑（v3.2.0 · 原生 `tool_calls` 智能体 + `ling serve --mcp` + 双轨标点 + 安全 JSON + 模块化 Stage-7）
 
-### -2. v3.2 Phase 2 开发体验与安全 JSON + Phase 1 清债与地基 + v3.1 编译器稳健性升级
+### -2. v3.2 Phase 3 AI 智能体与 MCP 闭环 + Phase 2 开发体验 + Phase 1 清债与地基
+- **原生 `tool_calls` 自主 ReAct 智能体循环（[stdlib/智能体库.ling](stdlib/智能体库.ling)）**：提供 OpenAI / DeepSeek / Ollama 兼容的 `tools` + `tool_calls` 多轮自主循环（`创建智能体` / `注册工具` / `挂载远程MCP工具` / `运行智能体`），支持单轮多工具派发、工具异常捕获回灌模型自愈、最大步数防死循环护栏与离线模拟序列三引擎 `--diff` 验收；同步修复 MIR 中 `环境("...")` 未降级到 `取环境变量` 的跨后端缺陷。
+- **开箱即用 MCP 服务端（`ling serve <文件> --mcp [--stdio | -p 8080]`）**：[bootstrap/灵语服务与CLI.ling](bootstrap/灵语服务与CLI.ling) 与 [bootstrap/灵语全量自举驱动.ling](bootstrap/灵语全量自举驱动.ling) 新增标准 MCP JSON-RPC 2.0 服务端（`initialize` / `notifications/initialized` / `ping` / `tools/list` / `tools/call`），自动从当前文件顶层函数与 `###` 文档注释生成 `inputSchema`，支持 `--stdio` 零噪声直连 Claude Desktop / Cursor / Antigravity 及 HTTP `POST /mcp` + `GET /mcp/tools` 双传输；同步修复 Stage-7 重复 `__rt_输入` 导致的管道 EOF 死循环与缓冲未刷新问题。
+- **旗舰零依赖实战应用（[apps/本地知识库助手](apps/本地知识库助手/README.md)）**：[主程序.ling](apps/本地知识库助手/主程序.ling) 完整整合本地持久化 SQLite（`winsqlite3.dll`）+ 128 维中文向量 RAG + 多轮 `tool_calls` ReAct 智能体 + MCP 工具服务，可直编为 **336 KB 零依赖单文件原生 `.exe`**，且三引擎 `--diff` 100% 逐字节一致。
 - **双轨标点「宽进严出」（中英文无感输入 + `ling fmt` 全角规范化输出）**：[bootstrap/灵语词法器.ling](bootstrap/灵语词法器.ling)、[bootstrap/灵语AST解析器.ling](bootstrap/灵语AST解析器.ling) 与 [bootstrap/灵语语法器.ling](bootstrap/灵语语法器.ling) 全面放行英文半角标点与字符串（`(){}[]:,;.?!"<>|`、`"""..."""`、`//`/`///`、`->`、`..`/`..=`、`?.`/`??`、`||`、`&&`、`==`/`!=`/`<=`/`>=`），取消编译阻断 `E0010`；[bootstrap/灵语静态审查器.ling](bootstrap/灵语静态审查器.ling) 与 [bootstrap/灵语语言服务器.ling](bootstrap/灵语语言服务器.ling) 改为非阻断式风格提示 `W303` 并保留一键 Quick-Fix，配合 `ling fmt` 100% 幂等规范化输出为标准全角中文风格。
 - **跨三引擎安全嵌套 JSON 路径与强类型取值原语（7 大原语）**：在类型检查器、解释器、字节码 VM、MIR、Stage-7 原生运行时与跨平台 ELF64/ARM64 运行时统一实现 `JSON取路径`、`JSON有路径`、`JSON取文本`、`JSON取整数`、`JSON取小数`、`JSON取布尔`、`JSON取列表`（支持 `a.b[0].c` / `a.b.0.c` 混合路径、`\uXXXX` Unicode 解转义、缺键/`null`/非法数值安全默认值兜底及 `tool_calls` 嵌套对象数组零崩溃遍历，见 [examples/27_双轨标点与安全JSON路径.ling](examples/27_双轨标点与安全JSON路径.ling)）。
 - **Stage-7 519 KB 巨石拆分为 6 个高内聚子模块**：将原单文件解耦为 [灵语Stage7机器码与PE.ling](bootstrap/灵语Stage7机器码与PE.ling)（23 KB）、[灵语Stage7基础运行时.ling](bootstrap/灵语Stage7基础运行时.ling)（117 KB）、[灵语Stage7扩展运行时.ling](bootstrap/灵语Stage7扩展运行时.ling)（122 KB）、[灵语Stage7AST编译器.ling](bootstrap/灵语Stage7AST编译器.ling)（107 KB）、[灵语Stage7MIR后端.ling](bootstrap/灵语Stage7MIR后端.ling)（100 KB）与轻量公开门面 [灵语Stage7全自举编译器.ling](bootstrap/灵语Stage7全自举编译器.ling)（52 KB，瘦身 90%），保持三阶段字节级不动点 100% 通过。
