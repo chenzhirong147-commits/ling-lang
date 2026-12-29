@@ -54,6 +54,7 @@ jobs:
             @("examples/26_三引擎差分一致性验收.ling", "--diff"),
             @("examples/27_双轨标点与安全JSON路径.ling", "--diff"),
             @("examples/28_跨平台AI全栈运行时.ling", "--diff"),
+            @("examples/29_接口对象动态派发.ling", "--diff"),
             @("stdlib/智能体库.ling", "--diff"),
             @("apps/本地知识库助手/主程序.ling", "--diff"),
             @("bootstrap/灵语服务与CLI.ling", "--native", "-k", "CLI-6"),
@@ -140,6 +141,7 @@ jobs:
           ./dist/ci_s3 test examples/26_三引擎差分一致性验收.ling --diff
           ./dist/ci_s3 test examples/27_双轨标点与安全JSON路径.ling --diff
           ./dist/ci_s3 test examples/28_跨平台AI全栈运行时.ling --diff
+          ./dist/ci_s3 test examples/29_接口对象动态派发.ling --diff
           ./dist/ci_s3 test stdlib/智能体库.ling --diff
           ./dist/ci_s3 test apps/本地知识库助手/主程序.ling --diff
           ./dist/ci_s3 test stdlib/加密编码库.ling
@@ -201,6 +203,7 @@ jobs:
           ./dist/ci_s3 test examples/26_三引擎差分一致性验收.ling --diff
           ./dist/ci_s3 test examples/27_双轨标点与安全JSON路径.ling --diff
           ./dist/ci_s3 test examples/28_跨平台AI全栈运行时.ling --diff
+          ./dist/ci_s3 test examples/29_接口对象动态派发.ling --diff
           ./dist/ci_s3 test stdlib/智能体库.ling --diff
           ./dist/ci_s3 test apps/本地知识库助手/主程序.ling --diff
           ./dist/ci_s3 test stdlib/加密编码库.ling

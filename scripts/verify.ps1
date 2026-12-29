@@ -82,16 +82,8 @@ function Invoke-Step {
     }
 }
 
-# 1. 全仓静态类型检查（所有模式必跑，秒级）
-Invoke-Step "check-dir (bootstrap/stdlib/examples/apps)" {
-    & $ActiveExe check-dir bootstrap; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-    & $ActiveExe check-dir stdlib; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-    & $ActiveExe check-dir examples; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-    & $ActiveExe check-dir apps/本地知识库助手; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-}
-
-# 2. 三阶段不动点自举（-Full 或 -Seeds）
-if (($Full -or $Seeds) -and -not $Failed) {
+# 1. 三阶段不动点自举（-Full 或 -Seeds 优先编出最新 Stage-3 编译器用于全仓验收）
+if ($Full -or $Seeds) {
     $s1 = Join-Path $Root "dist\_v_s1.exe"
     $s2 = Join-Path $Root "dist\_v_s2.exe"
     $s3 = Join-Path $Root "dist\_v_s3.exe"
@@ -113,12 +105,23 @@ if (($Full -or $Seeds) -and -not $Failed) {
     }
 }
 
+# 2. 全仓静态类型检查（所有模式必跑，秒级；-Full/-Seeds 下使用最新 Stage-3 检查新语法）
+if (-not $Failed) {
+    Invoke-Step "check-dir (bootstrap/stdlib/examples/apps)" {
+        & $ActiveExe check-dir bootstrap; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        & $ActiveExe check-dir stdlib; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        & $ActiveExe check-dir examples; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        & $ActiveExe check-dir apps/本地知识库助手; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    }
+}
+
 # 3. 定向快速测试（-Fast）
 if ($Fast -and -not $Full -and -not $Failed) {
     if ($Targets.Count -eq 0) {
         $Targets = @(
             "examples/27_双轨标点与安全JSON路径.ling",
             "examples/28_跨平台AI全栈运行时.ling",
+            "examples/29_接口对象动态派发.ling",
             "stdlib/智能体库.ling",
             "apps/本地知识库助手/主程序.ling"
         )
@@ -138,10 +141,11 @@ if ($Full -and -not $Failed) {
         "examples/26_三引擎差分一致性验收.ling",
         "examples/27_双轨标点与安全JSON路径.ling",
         "examples/28_跨平台AI全栈运行时.ling",
+        "examples/29_接口对象动态派发.ling",
         "stdlib/智能体库.ling",
         "apps/本地知识库助手/主程序.ling"
     )
-    Invoke-Step "tri-engine --diff (6 suites)" {
+    Invoke-Step "tri-engine --diff (7 suites)" {
         foreach ($s in $diffSuites) {
             & $ActiveExe test $s --diff --no-cache
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
