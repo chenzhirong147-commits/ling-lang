@@ -118,6 +118,7 @@ if ($Fast -and -not $Full -and -not $Failed) {
     if ($Targets.Count -eq 0) {
         $Targets = @(
             "examples/27_双轨标点与安全JSON路径.ling",
+            "examples/28_跨平台AI全栈运行时.ling",
             "stdlib/智能体库.ling",
             "apps/本地知识库助手/主程序.ling"
         )
@@ -136,10 +137,11 @@ if ($Full -and -not $Failed) {
         "examples/25_元组解构与原生测试.ling",
         "examples/26_三引擎差分一致性验收.ling",
         "examples/27_双轨标点与安全JSON路径.ling",
+        "examples/28_跨平台AI全栈运行时.ling",
         "stdlib/智能体库.ling",
         "apps/本地知识库助手/主程序.ling"
     )
-    Invoke-Step "tri-engine --diff (5 suites)" {
+    Invoke-Step "tri-engine --diff (6 suites)" {
         foreach ($s in $diffSuites) {
             & $ActiveExe test $s --diff --no-cache
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

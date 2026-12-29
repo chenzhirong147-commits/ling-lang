@@ -5,9 +5,10 @@
 >
 > 📖 **完整学习文档**：[《灵语语法手册与学习指南》](docs/语法手册.md) · [0%-Rust 纯灵语全功能 WASM 在线编译器 Playground](playground/index.html)
 
-## 核心里程碑（v3.2.0 · 原生 `tool_calls` 智能体 + `ling serve --mcp` + 双轨标点 + 安全 JSON + 模块化 Stage-7）
+## 核心里程碑（v3.2.0 · 三平台 AI/TLS/SQLite/RAG/MCP 真平权 + 原生 `tool_calls` 智能体 + `ling serve --mcp` + 双轨标点 + 安全 JSON + 模块化 Stage-7）
 
-### -2. v3.2 Phase 3 AI 智能体与 MCP 闭环 + Phase 2 开发体验 + Phase 1 清债与地基
+### -2. v3.2 Phase 4 跨平台生产补齐 + Phase 3 AI 智能体与 MCP + Phase 2 开发体验 + Phase 1 清债与地基
+- **Linux x86-64 / macOS ARM64 / Linux ARM64 生产运行时真平权（Phase 4）**：[bootstrap/灵语跨平台运行时扩展.ling](bootstrap/灵语跨平台运行时扩展.ling)、[bootstrap/灵语ELF后端.ling](bootstrap/灵语ELF后端.ling) 与 [bootstrap/灵语ARM64后端.ling](bootstrap/灵语ARM64后端.ling) 统一补齐零 shell 注入 POSIX 管道子进程捕获（`pipe`/`fork`/`dup2`/`execve`/`wait4`）、真实 TLS 1.3 HTTPS/HTTP 客户端（`网络请求`/`网络获取`/`网络提交`）、原生 OpenAI/DeepSeek/Ollama `调模型` 与 MCP 客户端（HTTP/HTTPS + POSIX Stdio）、参数化防注入 SQLite 引擎（`:memory:` 生命周期隔离 + `sqlite3` 主通道与 `python3` stdlib 兜底）、纯进程内 128 维中文单字+Bigram 向量 RAG（与 Stage-7 算法/精度 100% 一致）、ARM64 动态扩容哈希映射与 `envp`/XNU Carry 标志精确对齐、POSIX 套接字 FFI 桥接及 `__LING_EOF__` 行读协议，实现旗舰应用 [apps/本地知识库助手](apps/本地知识库助手/主程序.ling) 与 [examples/28_跨平台AI全栈运行时.ling](examples/28_跨平台AI全栈运行时.ling) 在 Win64 / Linux / macOS 三平台 100% 真平权与三平台 CI 端到端回归。
 - **原生 `tool_calls` 自主 ReAct 智能体循环（[stdlib/智能体库.ling](stdlib/智能体库.ling)）**：提供 OpenAI / DeepSeek / Ollama 兼容的 `tools` + `tool_calls` 多轮自主循环（`创建智能体` / `注册工具` / `挂载远程MCP工具` / `运行智能体`），支持单轮多工具派发、工具异常捕获回灌模型自愈、最大步数防死循环护栏与离线模拟序列三引擎 `--diff` 验收；同步修复 MIR 中 `环境("...")` 未降级到 `取环境变量` 的跨后端缺陷。
 - **开箱即用 MCP 服务端（`ling serve <文件> --mcp [--stdio | -p 8080]`）**：[bootstrap/灵语服务与CLI.ling](bootstrap/灵语服务与CLI.ling) 与 [bootstrap/灵语全量自举驱动.ling](bootstrap/灵语全量自举驱动.ling) 新增标准 MCP JSON-RPC 2.0 服务端（`initialize` / `notifications/initialized` / `ping` / `tools/list` / `tools/call`），自动从当前文件顶层函数与 `###` 文档注释生成 `inputSchema`，支持 `--stdio` 零噪声直连 Claude Desktop / Cursor / Antigravity 及 HTTP `POST /mcp` + `GET /mcp/tools` 双传输；同步修复 Stage-7 重复 `__rt_输入` 导致的管道 EOF 死循环与缓冲未刷新问题。
 - **旗舰零依赖实战应用（[apps/本地知识库助手](apps/本地知识库助手/README.md)）**：[主程序.ling](apps/本地知识库助手/主程序.ling) 完整整合本地持久化 SQLite（`winsqlite3.dll`）+ 128 维中文向量 RAG + 多轮 `tool_calls` ReAct 智能体 + MCP 工具服务，可直编为 **336 KB 零依赖单文件原生 `.exe`**，且三引擎 `--diff` 100% 逐字节一致。
