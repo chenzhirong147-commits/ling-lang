@@ -109,7 +109,7 @@ jobs:
             echo "=== LINUX CRASH DIAGNOSTIC ==="
             ulimit -s || true
             sudo apt-get update -qq && sudo apt-get install -y -qq gdb >/dev/null 2>&1 || true
-            gdb -batch -ex "run build bootstrap/灵语全量自举驱动.ling --no-cache -o dist/ci_s2" -ex "info reg" -ex "x/8i \$rip" -ex "x/32gx \$rbp" -ex "bt 20" ./bootstrap/seed/ling_linux_x64 || true
+            gdb -batch -ex "run build bootstrap/灵语全量自举驱动.ling --no-cache -o dist/ci_s2" -ex "info reg" -ex "x/8i \$rip" -ex "set \$f = \$rbp" -ex "set \$i = 0" -ex "while (\$i < 40 && \$f != 0 && \$f > 0x7fff00000000)" -ex "printf \"#%d rbp=%p ret=%p\\n\", \$i, \$f, *(void**)(\$f+8)" -ex "set \$f = *(void**)\$f" -ex "set \$i = \$i + 1" -ex "end" ./bootstrap/seed/ling_linux_x64 || true
             exit 1
           }
           chmod +x dist/ci_s2
@@ -161,10 +161,14 @@ jobs:
             echo "=== MACOS CRASH DIAGNOSTIC ==="
             codesign -dvvv bootstrap/seed/ling_macos_arm64 2>&1 || true
             otool -l bootstrap/seed/ling_macos_arm64 | head -n 90 || true
-            lldb -b -o "run --version" -o "register read" -o "disassemble --pc -c 8" -o "bt 10" -- ./bootstrap/seed/ling_macos_arm64 2>&1 || true
+            lldb -b -o "run --version" -k "register read" -k "disassemble --pc -c 8" -k "bt 20" -- ./bootstrap/seed/ling_macos_arm64 2>&1 || true
             exit 1
           }
-          ./bootstrap/seed/ling_macos_arm64 build bootstrap/灵语全量自举驱动.ling --no-cache -o dist/ci_s2
+          ./bootstrap/seed/ling_macos_arm64 build bootstrap/灵语全量自举驱动.ling --no-cache -o dist/ci_s2 || {
+            echo "=== MACOS BUILD CRASH DIAGNOSTIC ==="
+            lldb -b -o "run build bootstrap/灵语全量自举驱动.ling --no-cache -o dist/ci_s2" -k "register read" -k "disassemble --pc -c 8" -k "bt 20" -- ./bootstrap/seed/ling_macos_arm64 2>&1 || true
+            exit 1
+          }
           chmod +x dist/ci_s2
           ./dist/ci_s2 build bootstrap/灵语全量自举驱动.ling --no-cache -o dist/ci_s3
           chmod +x dist/ci_s3
