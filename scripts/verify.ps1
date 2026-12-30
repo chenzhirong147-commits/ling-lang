@@ -144,10 +144,13 @@ if ($Full -and -not $Failed) {
         "examples/29_接口对象动态派发.ling",
         "examples/30_原生共享库导出.ling",
         "examples/31_堆栈回溯与布尔一致.ling",
+        "examples/32_编译期派生注解.ling",
+        "examples/33_异步等待与事件循环.ling",
+        "examples/34_浮点着色与SIMD向量加速.ling",
         "stdlib/智能体库.ling",
         "apps/本地知识库助手/主程序.ling"
     )
-    Invoke-Step "tri-engine --diff (9 suites)" {
+    Invoke-Step "tri-engine --diff (12 suites)" {
         foreach ($s in $diffSuites) {
             & $ActiveExe test $s --diff --no-cache
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -167,6 +170,10 @@ if ($Full -and -not $Failed) {
         & $ActiveExe test bootstrap/灵语静态审查器.ling; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         & $ActiveExe test bootstrap/灵语包管理器.ling -n; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         & $ActiveExe test bootstrap/灵语服务与CLI.ling -n -k CLI-6; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    }
+
+    Invoke-Step "binary structure & v3.5 feature checks (PE PDB/ELF DWARF/SIMD/DynFFI)" {
+        python scripts/verify_binary_features.py --compiler $ActiveExe --all; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
 }
 

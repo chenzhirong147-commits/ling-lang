@@ -1,11 +1,20 @@
-# 灵语（Ling）v3.4（100% 0%-Rust 纯灵语全栈自举）
+# 灵语（Ling）v3.5（100% 0%-Rust 纯灵语全栈自举）
 
-> **专为中文开发者设计的纯中文强类型原生 AI 与通用编程语言（已完成 v3.4 全平台原生共享库导出、MIR 调用图 Tree-Shaking + LICM 优化、中文源行号堆栈回溯、`动态 接口` 多态对象、通用 WASI Preview 1、SemVer 2.0 依赖求解与多包工作区！）**  
-> 彻底纯中文语法（兼容 v3.2+ 双轨标点输入 + 39 个精简中文关键字 + 125+ 纯中文内置原语 + 25 个纯 `.ling` 自举标准库）+ `接口` / `动态 接口`（Trait Object 虚表动态派发）+ `公开`/`私有` 模块与方法可见性 + 结构体/枚举方法（`实现` + `自身`）+ 泛型接口约束与代数枚举穷尽匹配 + 一等函数类型与闭包 + 原生多线程任务/`并行 遍历`/安全通道/多路复用 `选择` 与 `限时接收` + 精确根栈 Mark-Sweep & Arena GC + 跨函数异常栈展开与带中文源行号堆栈回溯（`取调用栈()` / `取异常调用栈()` / 顶层未捕获崩溃回溯）+ 原生 AI `任务` + 零链接器原生共享库导出（`ling build --lib` 直出 `.dll`/`.so`/`.dylib`/`.wasm` + C 结构体 ABI `.h` + `python-ctypes`/`go-cgo`/`.mjs` 绑定）+ 增量编译缓存（`.ling_cache`）+ SemVer 2.0 约束求解与多包工作区（`[workspace]`）+ 真步进 DAP / 完整 IDE LSP + 跨平台 Win64 PE32+ / Linux ELF64 / macOS & Linux ARM64 / WebAssembly 1.0 & WASI Preview 1 原生后端。
+> **专为中文开发者设计的纯中文强类型原生 AI 与通用编程语言（已完成 v3.5 `@派生` 编译期注解、语言级 `异步`/`等待` 与原生事件循环、DWARF v4 / MSF 7.00 PDB 源码级调试信息、XMM/NEON 浮点物理寄存器着色与 SIMD 向量加速、以及 Linux/macOS 动态链接 FFI 与跨平台桌面 GUI 全面平权！）**  
+> 彻底纯中文语法（兼容 v3.2+ 双轨标点输入 + 精简中文关键字 + 130+ 纯中文内置原语 + 25 个纯 `.ling` 自举标准库）+ `@派生（相等，调试，克隆，序列化）` + `异步 函数`/`等待`/`异步全部`/`异步竞速` + `接口` / `动态 接口`（Trait Object 虚表动态派发）+ `公开`/`私有` 可见性 + 结构体/枚举方法（`实现` + `自身`）+ 泛型接口约束与代数枚举穷尽匹配 + 一等函数类型与闭包 + 原生多线程任务/`并行 遍历`/安全通道/`选择` + 精确根栈 Mark-Sweep & Arena GC + 带中文源行号的堆栈回溯（`取调用栈()` / `取异常调用栈()` / 顶层未捕获崩溃回溯）+ 原生源码级调试信息（`ling build --debug` / `-g`）+ 零链接器原生共享库导出（`ling build --lib` 直出 `.dll`/`.so`/`.dylib`/`.wasm` + C 结构体 ABI `.h` + `python-ctypes`/`go-cgo`/`.mjs`）+ SemVer 2.0 约束求解与多包工作区（`[workspace]`）+ 真步进 DAP / 完整 IDE LSP + 跨平台 Win64 PE32+ / Linux ELF64 / macOS & Linux ARM64 / WebAssembly 1.0 & WASI Preview 1 原生后端。
 >
 > 📖 **完整学习文档**：[《灵语语法手册与学习指南》](docs/语法手册.md) · [0%-Rust 纯灵语全功能 WASM 在线编译器 Playground](playground/index.html)
 
-## 核心里程碑（v3.4.0 · 原生共享库导出 + MIR Tree-Shaking/LICM + 中文堆栈回溯 + WASI + SemVer 工作区）
+## 核心里程碑（v3.5.0 · `@派生` + `异步/等待` + DWARF/PDB + XMM/NEON SIMD + Linux/macOS 动态链接 FFI）
+
+### -4. v3.5.0 语言表达力、原生性能与跨平台能力全面收口
+- **编译期派生注解 `@派生（相等，调试，克隆，序列化）`（[examples/32_编译期派生注解.ling](examples/32_编译期派生注解.ling)）**：支持中英文双轨括号，编译期 AST 自动脱糖为 `等于`（递归深度比较）、`调试文本`、`克隆`（嵌套结构/列表/映射深拷贝）与 `转JSON` 方法，解释器 / 字节码 VM / 原生三引擎 `--diff` 100% 一致。
+- **语言级 `异步 函数` / `等待` 与原生协作式事件循环（[examples/33_异步等待与事件循环.ling](examples/33_异步等待与事件循环.ling)）**：全链路打通 `异步 函数`、`异步 流程`、异步闭包、`等待`、`异步全部`、`异步竞速`、`协同让出`、`设为非阻塞` 与 `套接字轮询`（Win64 纤程 + `WSAPoll`、Linux `ctx_swap` + `epoll`、macOS ARM64 `kqueue`），并支持顶层 `常量 映射 ｛｝` 全局保活槽在三引擎透明共享。
+- **原生二进制源码级调试信息（`ling build --debug` / `-g`）**：
+  - Win64 PE32+（[bootstrap/灵语Stage7机器码与PE.ling](bootstrap/灵语Stage7机器码与PE.ling)）发射标准 `IMAGE_DEBUG_DIRECTORY`（CodeView RSDS）并同步产出 MSF 7.00 `.pdb`（7 流，含 `S_PUB32` 符号与 C13 `DEBUG_S_LINES`）与 `.sym` 映射；
+  - Linux x86-64 / ARM64（[bootstrap/灵语ELF后端.ling](bootstrap/灵语ELF后端.ling)、[bootstrap/灵语ARM64后端.ling](bootstrap/灵语ARM64后端.ling)）发射标准 `.symtab` / `.strtab` 与 DWARF v4 `.debug_line` 源行号节。
+- **浮点物理寄存器着色与 SIMD 向量加速（[examples/34_浮点着色与SIMD向量加速.ling](examples/34_浮点着色与SIMD向量加速.ling)）**：MIR 线性扫描着色扩展至 `XMM6..XMM15`（x86-64）与 `D8..D15`（ARM64），并在 Stage-7 / ELF64 / ARM64 中对 `向量点积` 与 RAG `相似度` 热循环发射原生 SSE2 128 位（`mulpd`/`addpd`/`unpckhpd`）与 ARM64 NEON 2D（`fmul.2d`/`fadd.2d`/`faddp.2d`）指令核。
+- **Linux / macOS 按需动态链接 FFI 与跨平台桌面 GUI（[examples/35_跨平台动态链接与GUI结构.ling](examples/35_跨平台动态链接与GUI结构.ling)）**：ELF64 / ELF-ARM64 检测到动态库或 GUI 原语时自动切换 `ET_EXEC` + `PT_INTERP` + `GOT/PLT`（`dlopen`/`dlsym`/`dlclose` + `mprotect` 可执行回调蹦床），macOS ARM64 发射 `LC_DYLD_INFO_ONLY` + `__DATA,__got` + `__TEXT,__stubs` + 每页 SHA-256 签名，并补齐 [stdlib/窗口库.ling](stdlib/窗口库.ling) GTK3 / AppKit FFI 桥接；全套二进制结构由 [scripts/verify_binary_features.py](scripts/verify_binary_features.py) 7 项离线解析器自动验收。
 
 ### -3. v3.3 ~ v3.4 生产级编译器与多语言互操作跃迁
 - **零链接器全平台原生共享库导出与多语言绑定（[bootstrap/灵语原生库导出.ling](bootstrap/灵语原生库导出.ling)、[examples/30_原生共享库导出.ling](examples/30_原生共享库导出.ling)）**：

@@ -147,7 +147,7 @@
 ｝
 
 函数 打印全量用法（）｛
-    打印（“灵语（Ling）v3.4.0 0%-Rust 全量自举全栈原生编译器与工具链”）
+    打印（“灵语（Ling）v3.5.0 0%-Rust 全量自举全栈原生编译器与工具链”）
     打印（“用法: ling_full <子命令> [参数...]”）
     打印（“子命令:”）
     打印（“  version | help                       查看版本 / 帮助”）
@@ -157,7 +157,7 @@
     打印（“  watch [文件] [--fast|--test|--check|--lint|--build] [-i 毫秒] [--once] 热监听”）
     打印（“  dump-ast <文件> | dump-ir <文件>     导出 AST 摘要 / 优化后 MIR”）
     打印（“  dump-bc <文件>                       导出纯灵语中文字节码反汇编”）
-    打印（“  build [文件] [--backend stage7|elf64|macho-arm64|elf-arm64|wasm|wasi] [--lib [--header 路径] [--prefix 前缀]] [--no-cache] [-o 输出] [--entry 入口]”）
+    打印（“  build [文件] [--backend stage7|elf64|macho-arm64|elf-arm64|wasm|wasi] [--debug|-g] [--lib [--header 路径] [--prefix 前缀]] [--no-cache] [-o 输出] [--entry 入口]”）
     打印（“  cache [status|clean]                 查看或清理 0%-Rust 增量编译缓存”）
     打印（“  doc <文件> [--html] [-o 输出]        生成中文 Markdown / HTML API 文档”）
     打印（“  gen <文件> [--target python|ts|python-ctypes|go-cgo] [--lib-name 名] [-o] 生成 SDK / 原生 FFI 绑定”）
@@ -179,7 +179,7 @@
 函数 处理Build命令（参：文本【】）-》 整数 ｛
     路 ＝ 解析文件参数或清单入口（参）
     若 路 ＝＝ “” ｛
-        打印（“用法: ling_full build <文件.ling> [--backend stage7|stage7-ast|elf|wasm|arm64|macho-arm64|elf-arm64] [--lib [--header <头.h>] [--prefix <前缀>]] [-o <输出>] [--entry <入口名>] [--no-cache]”）
+        打印（“用法: ling_full build <文件.ling> [--backend stage7|stage7-ast|elf|wasm|wasi|arm64|macho-arm64|elf-arm64] [--debug|-g] [--lib [--header <头.h>] [--prefix <前缀>]] [-o <输出>] [--entry <入口名>] [--no-cache]”）
         返回 1
     ｝
     出 ＝ “”
@@ -187,6 +187,7 @@
     后端 ＝ 检测宿主原生后端（）
     图形模式 ＝ “auto”
     禁缓存 ＝ 假
+    启用调试 ＝ 假
     共享库模式 ＝ 假
     头输出 ＝ “”
     符号前缀 ＝ “”
@@ -233,6 +234,11 @@
             位 ＋＝ 1
             继续
         ｝
+        若 项 ＝＝ “--debug” 、、 项 ＝＝ “-g” ｛
+            启用调试 ＝ 真
+            位 ＋＝ 1
+            继续
+        ｝
         若 项 ＝＝ “--no-cache” ｛
             禁缓存 ＝ 真
             位 ＋＝ 1
@@ -272,6 +278,9 @@
 
     # 0%-Rust 纯灵语内容寻址增量编译缓存查表
     附加键 ＝ “gui=” ＋ 图形模式
+    若 启用调试 ｛
+        附加键 ＝ “dbg=1|” ＋ 附加键
+    ｝
     若 共享库模式 ｛
         附加键 ＝ “lib=1|pfx=” ＋ 符号前缀 ＋ “|” ＋ 附加键
     ｝
@@ -317,7 +326,7 @@
         打印（果）
         成功 ＝ ！包含（果，“失败”）
     ｝ 否则 若 后端 ＝＝ “elf” 、、 后端 ＝＝ “elf64” ｛
-        果 ＝ 写出ELF64文件CLI（源码，出，入，基目）
+        果 ＝ 写出ELF64文件CLI（源码，出，入，基目，启用调试，路）
         打印（果）
         成功 ＝ ！包含（果，“失败”）
     ｝ 否则 若 后端 ＝＝ “arm64” 、、 后端 ＝＝ “macho-arm64” 、、 后端 ＝＝ “elf-arm64” ｛
@@ -325,14 +334,14 @@
         若 后端 ＝＝ “elf-arm64” ｛
             格 ＝ “elf-arm64”
         ｝
-        果 ＝ 写出ARM64文件CLI（源码，出，格，基目）
+        果 ＝ 写出ARM64文件CLI（源码，出，格，基目，入，启用调试，路）
         打印（果）
         成功 ＝ ！包含（果，“失败”）
     ｝ 否则 ｛
         若 后端 ＝＝ “stage7-ast” ｛
             果 ＝ 生成Stage7可执行文件（源码，出，入，图形模式）
         ｝ 否则 ｛
-            果 ＝ 生成Stage7MIR可执行文件CLI（源码，出，入，取目录路径（路），图形模式）
+            果 ＝ 生成Stage7MIR可执行文件CLI（源码，出，入，取目录路径（路），图形模式，启用调试，路）
         ｝
         打印（果）
         成功 ＝ 开头是（果，“【Stage-7 全能力原生 PE32+ 生成成功】”）
@@ -628,6 +637,11 @@
         ｝
         若 项 ＝＝ “--fast” 、、 项 ＝＝ “-f” ｛
             用快跑 ＝ 真
+            位 ＋＝ 1
+            继续
+        ｝
+        若 项 ＝＝ “--debug” 、、 项 ＝＝ “-g” ｛
+            启用调试 ＝ 真
             位 ＋＝ 1
             继续
         ｝
@@ -965,6 +979,11 @@
         若 项 ＝＝ “--diff” 、、 项 ＝＝ “-d” ｛ 用差分 ＝ 真  位 ＋＝ 1  继续 ｝
         若 项 ＝＝ “--native” 、、 项 ＝＝ “-n” ｛ 用原生 ＝ 真  位 ＋＝ 1  继续 ｝
         若 项 ＝＝ “--vm” ｛ 用VM ＝ 真  位 ＋＝ 1  继续 ｝
+        若 项 ＝＝ “--debug” 、、 项 ＝＝ “-g” ｛
+            启用调试 ＝ 真
+            位 ＋＝ 1
+            继续
+        ｝
         若 项 ＝＝ “--no-cache” ｛ 禁缓存 ＝ 真  位 ＋＝ 1  继续 ｝
         若 项 ＝＝ “--verbose” 、、 项 ＝＝ “-v” ｛ 详细 ＝ 真  位 ＋＝ 1  继续 ｝
         若 （项 ＝＝ “--filter” 、、 项 ＝＝ “-k”）＆＆ 位 ＋ 1 《 长度（参）｛
@@ -1459,7 +1478,7 @@
     ｝
 
     若 令 ＝＝ “version” 、、 令 ＝＝ “--version” 、、 令 ＝＝ “-V” ｛
-        打印（“ling 3.4.0-native (100% 0%-Rust Modular Self-Hosted Compiler & Toolchain: Stage-7 PE32+/ELF64/ARM64/WASM/WASI/NativeLib/TreeShaking/LICM/StackTrace/TraitObjects/SemVer+Workspace/DiffTest/LSP/DAP)”）
+        打印（“ling 3.5.0-native (100% 0%-Rust Modular Self-Hosted Compiler & Toolchain: Stage-7 PE32+/ELF64/ARM64/WASM/WASI/NativeLib/Derive/AsyncAwait/DWARF+PDB/SIMD-XMM+NEON/DynFFI/TreeShaking/LICM/StackTrace/SemVer+Workspace/LSP/DAP)”）
         原生退出（0）
     ｝
 
