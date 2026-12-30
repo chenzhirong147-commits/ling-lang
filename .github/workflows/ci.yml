@@ -26,9 +26,15 @@ jobs:
           Write-Host "Stage-2 SHA256: $h2"
           Write-Host "Stage-3 SHA256: $h3"
           if ($h2 -ne $h3) { throw "Fixed-point mismatch!" }
-      - name: Check all examples, stdlib, and bootstrap suites (0%-Rust native)
+      - name: Check architecture layers & all directories (0%-Rust native)
         shell: pwsh
         run: |
+          python scripts/check_arch_layers.py
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          .\dist\ci_s3.exe check-dir compiler
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          .\dist\ci_s3.exe check-dir tests
+          if ($LASTEXITCODE -ne 0) { exit 1 }
           .\dist\ci_s3.exe check-dir examples
           if ($LASTEXITCODE -ne 0) { exit 1 }
           .\dist\ci_s3.exe check-dir stdlib
@@ -59,12 +65,12 @@ jobs:
             @("examples/31_堆栈回溯与布尔一致.ling", "--diff"),
             @("stdlib/智能体库.ling", "--diff"),
             @("apps/本地知识库助手/主程序.ling", "--diff"),
-            @("bootstrap/灵语服务与CLI.ling", "--native", "-k", "CLI-6"),
-            @("bootstrap/灵语中间表示.ling", "--native"),
-            @("bootstrap/灵语ELF后端.ling", "--native"),
-            @("bootstrap/灵语ARM64后端.ling", "--native"),
-            @("bootstrap/灵语WASM后端.ling", "--native"),
-            @("bootstrap/灵语原生库导出.ling", "--native"),
+            @("tests/unit/test_service_cli.ling", "--native", "-k", "CLI-6"),
+            @("tests/unit/test_mir.ling", "--native"),
+            @("tests/unit/test_elf64.ling", "--native"),
+            @("tests/unit/test_arm64.ling", "--native"),
+            @("tests/unit/test_wasm.ling", "--native"),
+            @("tests/unit/test_native_lib.ling", "--native"),
             @("stdlib/加密编码库.ling"),
             @("stdlib/时间库.ling"),
             @("stdlib/路径文件库.ling"),
@@ -74,11 +80,11 @@ jobs:
             @("stdlib/模板渲染库.ling"),
             @("stdlib/容错限流库.ling"),
             @("stdlib/包注册中心库.ling"),
-            @("bootstrap/灵语词法器.ling", "--native"),
-            @("bootstrap/灵语类型检查器.ling", "--native"),
-            @("bootstrap/灵语包管理器.ling"),
-            @("bootstrap/灵语文档生成器.ling"),
-            @("bootstrap/灵语构建打包器.ling")
+            @("tests/unit/test_lexer.ling", "--native"),
+            @("tests/unit/test_typechecker.ling", "--native"),
+            @("tests/unit/test_pkg_manager.ling"),
+            @("tests/unit/test_doc_gen.ling"),
+            @("tests/unit/test_release_packager.ling")
           )
           foreach ($s in $suites) {
             Write-Host "=== Testing $($s -join ' ') ==="
@@ -126,6 +132,9 @@ jobs:
           if [ "$H2" != "$H3" ]; then echo "Linux fixed-point mismatch!"; exit 1; fi
       - name: Check all directories & run core tests on Linux x86-64 (0%-Rust native)
         run: |
+          python3 scripts/check_arch_layers.py
+          ./dist/ci_s3 check-dir compiler
+          ./dist/ci_s3 check-dir tests
           ./dist/ci_s3 check-dir examples
           ./dist/ci_s3 check-dir stdlib
           ./dist/ci_s3 check-dir bootstrap
@@ -180,6 +189,9 @@ jobs:
           if [ "$H2" != "$H3" ]; then echo "macOS fixed-point mismatch!"; exit 1; fi
       - name: Check all directories & run core tests on macOS ARM64 (0%-Rust native)
         run: |
+          python3 scripts/check_arch_layers.py
+          ./dist/ci_s3 check-dir compiler
+          ./dist/ci_s3 check-dir tests
           ./dist/ci_s3 check-dir examples
           ./dist/ci_s3 check-dir stdlib
           ./dist/ci_s3 check-dir bootstrap

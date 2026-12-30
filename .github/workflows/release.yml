@@ -23,7 +23,7 @@ jobs:
           $h2 = (Get-FileHash dist/ling_s2.exe -Algorithm SHA256).Hash
           $h3 = (Get-FileHash dist/ling_s3.exe -Algorithm SHA256).Hash
           if ($h2 -ne $h3) { throw "0%-Rust Win64 fixed-point mismatch!" }
-          .\dist\ling_s3.exe run bootstrap/灵语构建打包器.ling --entry 打包跨平台发行目录 --arg $ver --arg win64 --arg dist/ling_s3.exe
+          .\dist\ling_s3.exe run compiler/06_tooling/release_packager.ling --entry 打包跨平台发行目录 --arg $ver --arg win64 --arg dist/ling_s3.exe
           Compress-Archive -Path "release/ling-v$ver-win64" -DestinationPath "release/ling-v$ver-win64.zip" -Force
       - uses: actions/upload-artifact@v4
         with:
@@ -46,7 +46,7 @@ jobs:
           H2=$(sha256sum dist/ling_s2 | awk '{print $1}')
           H3=$(sha256sum dist/ling_s3 | awk '{print $1}')
           if [ "$H2" != "$H3" ]; then echo "0%-Rust Linux x64 fixed-point mismatch!"; exit 1; fi
-          ./dist/ling_s3 run bootstrap/灵语构建打包器.ling --entry 打包跨平台发行目录 --arg "$VER" --arg linux-x64 --arg dist/ling_s3
+          ./dist/ling_s3 run compiler/06_tooling/release_packager.ling --entry 打包跨平台发行目录 --arg "$VER" --arg linux-x64 --arg dist/ling_s3
           tar -czf "release/ling-v${VER}-linux-x64.tar.gz" -C release "ling-v${VER}-linux-x64"
       - uses: actions/upload-artifact@v4
         with:
@@ -69,7 +69,7 @@ jobs:
           H2=$(shasum -a 256 dist/ling_s2 | awk '{print $1}')
           H3=$(shasum -a 256 dist/ling_s3 | awk '{print $1}')
           if [ "$H2" != "$H3" ]; then echo "0%-Rust macOS ARM64 fixed-point mismatch!"; exit 1; fi
-          ./dist/ling_s3 run bootstrap/灵语构建打包器.ling --entry 打包跨平台发行目录 --arg "$VER" --arg macos-arm64 --arg dist/ling_s3
+          ./dist/ling_s3 run compiler/06_tooling/release_packager.ling --entry 打包跨平台发行目录 --arg "$VER" --arg macos-arm64 --arg dist/ling_s3
           tar -czf "release/ling-v${VER}-macos-arm64.tar.gz" -C release "ling-v${VER}-macos-arm64"
       - uses: actions/upload-artifact@v4
         with:

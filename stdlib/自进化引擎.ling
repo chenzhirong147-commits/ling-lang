@@ -12,11 +12,11 @@
 # ============================================================
 
 引入 “标准/人工智能库”
-引入 “../bootstrap/灵语词法器”
-引入 “../bootstrap/灵语类型检查器”
-引入 “../bootstrap/灵语格式化器”
-引入 “../bootstrap/灵语解释器”
-引入 “../bootstrap/灵语评测与压测”
+引入 “compiler/01_frontend/词法器”
+引入 “compiler/01_frontend/目录检查器”
+引入 “compiler/06_tooling/formatter”
+引入 “compiler/05_engines/dap_stepper_api”
+引入 “compiler/06_tooling/bench_eval”
 
 结构 进化候选结果 ｛
     轮次：整数

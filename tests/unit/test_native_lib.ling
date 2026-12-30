@@ -1,0 +1,129 @@
+# 单元测试：test_native_lib.ling（原 bootstrap/灵语原生库导出.ling）
+引入 “compiler/04_backend/native_lib”
+
+函数 验收全平台共享库与实机DLL（）-》 映射《文本，整数》 ｛
+    源 ＝ 『
+    ### 计算两数之和
+    公开 函数 add_i64（a：整数，b：整数）-》 整数 ｛
+        返回 a ＋ b
+    ｝
+
+    ### 计算圆面积（测试 double 浮点 C ABI 传参与返回）
+    公开 函数 circle_area（r：小数）-》 小数 ｛
+        返回 3.1415926535 × r × r
+    ｝
+
+    ### 混合参数（整数 + 小数 + 整数）验证 System V / AAPCS64 / Win64 混合寄存器重排
+    公开 函数 weighted_sum（base：整数，scale：小数，bonus：整数）-》 小数 ｛
+        返回 转小数（base）× scale ＋ 转小数（bonus）
+    ｝
+
+    ### 判断是否为正偶数（测试 bool 传参与返回归一化）
+    公开 函数 is_positive_even（n：整数，strict：布尔）-》 布尔 ｛
+        若 strict ＆＆ n 《＝ 0 ｛ 返回 假 ｝
+        返回 （n ％ 2）＝＝ 0
+    ｝
+
+    ### 返回中文问候文本（测试 UTF-8 const char* 传参与堆串返回）
+    ### @export greet_utf8
+    公开 函数 中文问候（名：文本）-》 文本 ｛
+        返回 “你好，” ＋ 名 ＋ “！”
+    ｝
+
+    私有 函数 内部辅助（数：整数）-》 整数 ｛
+        返回 数 × 10
+    ｝
+    』
+
+    提取 ＝ 提取库导出符号（源，“.”，“”）
+    若 ！提取。成功 ｛
+        返回 映射 ｛ “提取成功”：0 ｝
+    ｝
+    头文 ＝ 生成C头文件文本（“libling_test.dll”，提取。符号表，“test.ling”）
+    头含导出 ＝ 转整数（包含（头文，“LING_API int64_t add_i64(int64_t a, int64_t b);”）＆＆ 包含（头文，“LING_API double circle_area(double r);”）＆＆ 包含（头文，“LING_API bool is_positive_even(int64_t n, bool strict);”）＆＆ 包含（头文，“LING_API const char* greet_utf8(const char* arg0);”）＆＆ ！包含（头文，“内部辅助”））
+
+    导述 ＝ 转为后端导出描述（提取。符号表）
+
+    # 1. Linux x86-64 ELF64 .so 校验
+    elf果 ＝ 编译为LinuxELF64共享库（源，导述，“libling_test.so”，“.”）
+    elf字 ＝ elf果。字节表
+    elf合 ＝ 转整数（elf果。成功 ＆＆ 长度（elf字）》 4096 ＆＆ elf字【0】＝＝ 127 ＆＆ elf字【1】＝＝ 69 ＆＆ elf字【16】＝＝ 3 ＆＆ elf字【18】＝＝ 62 ＆＆ elf字【56】＝＝ 4 ＆＆ elf字【60】＝＝ 9）
+
+    # 2. macOS ARM64 Mach-O .dylib 校验（含真 ULEB128 Export Trie 符号查找 + SHA-256 签名）
+    mac果 ＝ 编译为ARM64共享库（源，“macho-arm64”，导述，“libling_test.dylib”，“.”）
+    mac字 ＝ mac果。字节表
+    mac头合 ＝ 0
+    mac树合 ＝ 0
+    若 mac果。成功 ＆＆ 长度（mac字）》 16384 ｛
+        # MH_MAGIC_64 + filetype==6 (MH_DYLIB) + ncmds==10
+        若 mac字【0】＝＝ 207 ＆＆ mac字【1】＝＝ 250 ＆＆ mac字【12】＝＝ 6 ＆＆ mac字【16】＝＝ 10 ｛
+            mac头合 ＝ 1
+        ｝
+        # 扫描 Load Commands 定位 LC_DYLD_EXPORTS_TRIE (0x80000033 = 2147483699)
+        游 ＝ 32
+        命 ＝ 0
+        循环 命 《 10 ｛
+            cmd ＝ 读A64小端四字（mac字，游）
+            sz ＝ 读A64小端四字（mac字，游 ＋ 4）
+            若 cmd ＝＝ 2147483699 ｛
+                树偏 ＝ 读A64小端四字（mac字，游 ＋ 8）
+                树长 ＝ 读A64小端四字（mac字，游 ＋ 12）
+                树片 ＝ 切片（mac字，树偏，树偏 ＋ 树长）
+                址1 ＝ 在MachO导出树查符号（树片，“_add_i64”）
+                址2 ＝ 在MachO导出树查符号（树片，“_circle_area”）
+                址3 ＝ 在MachO导出树查符号（树片，“_greet_utf8”）
+                址4 ＝ 在MachO导出树查符号（树片，“_ling_abi_version”）
+                若 址1 》＝ 4096 ＆＆ 址2 》＝ 4096 ＆＆ 址3 》＝ 4096 ＆＆ 址4 》＝ 4096 ｛
+                    mac树合 ＝ 1
+                ｝
+                跳出
+            ｝
+            游 ＋＝ sz
+            命 ＋＝ 1
+        ｝
+    ｝
+
+    # 3. Linux ARM64 ELF64 .so 校验（ET_DYN + EM_AARCH64=183）
+    a64果 ＝ 编译为ARM64共享库（源，“elf-arm64”，导述，“libling_test_arm64.so”，“.”）
+    a64字 ＝ a64果。字节表
+    a64合 ＝ 转整数（a64果。成功 ＆＆ 长度（a64字）》 4096 ＆＆ a64字【0】＝＝ 127 ＆＆ a64字【16】＝＝ 3 ＆＆ a64字【18】＝＝ 183）
+
+    # 4. Windows x64 PE32+ .dll 生成 + 若在 Windows 宿主上直接 FFI 实机加载调用！
+    dll路 ＝ “dist/ling_native_lib_test.dll”
+    dll果 ＝ 构建原生共享库（源，dll路，“stage7”，“dist/ling_native_lib_test.h”，“”，“.”，“test.ling”）
+    dll生合 ＝ 转整数（开头是（dll果，“【Stage-7 原生共享库 (.dll) 生成成功】”）＆＆ 文件存在（dll路）＆＆ 文件存在（“dist/ling_native_lib_test.h”））
+    dll实调 ＝ 1
+    若 dll生合 ＝＝ 1 ＆＆ 加载动态库（“kernel32.dll”）！＝ 0 ｛
+        和 ＝ 调动态库（dll路，“add_i64”，“整数”，【19，23】，【“整数”，“整数”】）
+        偶真 ＝ 调动态库（dll路，“is_positive_even”，“整数”，【8，1】，【“整数”，“整数”】）
+        偶假 ＝ 调动态库（dll路，“is_positive_even”，“整数”，【-4，1】，【“整数”，“整数”】）
+        版文 ＝ 调动态库（dll路，“ling_abi_version”，“文本”，【】，【】）
+        问候 ＝ 调动态库（dll路，“greet_utf8”，“文本”，【“世界”】，【“文本”】）
+        dll实调 ＝ 转整数（和 ＝＝ 42 ＆＆ 偶真 ＝＝ 1 ＆＆ 偶假 ＝＝ 0 ＆＆ 版文 ＝＝ “ling-c-abi-1.0” ＆＆ 问候 ＝＝ “你好，世界！”）
+    ｝
+
+    返回 映射 ｛
+        “提取成功”：1，
+        “导出数”：长度（提取。符号表），
+        “头含导出”：头含导出，
+        “ELF_SO合”：elf合，
+        “MAC_DYLIB头合”：mac头合，
+        “MAC_DYLIB树合”：mac树合，
+        “ARM64_SO合”：a64合，
+        “DLL生合”：dll生合，
+        “DLL实调”：dll实调
+    ｝
+｝
+
+测试 “LIB-1. 四平台原生共享库 (.dll/.so/.dylib) + C .h 头文件自动生成 + Windows 实机 FFI 加载调用！” ｛
+    输入：验收全平台共享库与实机DLL（）
+    断言 结果【“提取成功”】＝＝ 1
+    断言 结果【“导出数”】＝＝ 5
+    断言 结果【“头含导出”】＝＝ 1
+    断言 结果【“ELF_SO合”】＝＝ 1
+    断言 结果【“MAC_DYLIB头合”】＝＝ 1
+    断言 结果【“MAC_DYLIB树合”】＝＝ 1
+    断言 结果【“ARM64_SO合”】＝＝ 1
+    断言 结果【“DLL生合”】＝＝ 1
+    断言 结果【“DLL实调”】＝＝ 1
+｝

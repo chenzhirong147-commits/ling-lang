@@ -1,0 +1,556 @@
+# 单元测试：test_wasm.ling（原 bootstrap/灵语WASM后端.ling）
+引入 “compiler/04_backend/wasm_playground”
+
+# ============================================================
+# 四、WASM 1.0 真实 Node.js WebAssembly.validate & instantiate 实跑测试
+# ============================================================
+
+函数 验收WASM编译与Node实跑（）-》 文本 ｛
+    源 ＝ 『
+    函数 斐波那契（数：整数）-》 整数 ｛
+        若 数 《＝ 1 ｛
+            返回 数
+        ｝
+        返回 斐波那契（数 － 1）＋ 斐波那契（数 － 2）
+    ｝
+    流程 主（）-》 整数 ｛
+        # 1. 循环求和 1..10 = 55
+        和 ＝ 0
+        位 ＝ 1
+        循环 位 《＝ 10 ｛
+            和 ＋＝ 位
+            位 ＋＝ 1
+        ｝
+        # 2. 递归 fib(10) = 55
+        斐 ＝ 斐波那契（10）
+        # 3. 线性内存读写（避开 0..24 元数据头，使用 256）
+        内存写八（256，13）
+        读 ＝ 内存读八（256）
+        # 4. IEEE-754 浮点计算（含整数+小数混合运算、负小数、与整数透传转整数）
+        浮 ＝ 2.5 × 4.0
+        混 ＝ 2.5 ＋ 1
+        负 ＝ -0.5 ＋ 2.5
+        浮整 ＝ 转整数（浮）＋ 转整数（混）＋ 转整数（负）＋ 转整数（5）
+        # 55 + 55 + 13 + (10 + 3 + 2 + 5 = 20) = 143
+        返回 和 ＋ 斐 ＋ 读 ＋ 浮整
+    ｝
+    』
+    生 ＝ 写出WASM文件（源，“dist/test_ling.wasm”）
+    若 ！开头是（生，“【WASM 1.0 二进制模块生成成功】”）｛
+        返回 生
+    ｝
+    脚本 ＝ “const fs=require('fs');const b=fs.readFileSync('dist/test_ling.wasm');const v=WebAssembly.validate(b);WebAssembly.instantiate(b).then(m=>{console.log('VALID='+v+'|MAIN='+m.instance.exports.main().toString()+'|FIB8='+m.instance.exports['斐波那契'](8n).toString());});”
+    写文件（“dist/verify_wasm.js”，脚本）
+    码 ＝ 调动态库（“msvcrt.dll”，“system”，“整数”，【“node dist\\verify_wasm.js > dist\\verify_wasm.out”】，【“文本”】）
+    若 码 ！＝ 0 、、 ！文件存在（“dist/verify_wasm.out”）｛
+        返回 “NODE_FAIL:” ＋ 转文本（码）
+    ｝
+    返回 读文件（“dist/verify_wasm.out”）
+｝
+
+函数 验收WASM全运行时与自举检查器（）-》 文本 ｛
+    堆源 ＝ 『
+    结构 盒子 ｛
+        宽：整数
+        高：整数
+    ｝
+    流程 主（）-》 整数 ｛
+        # 1. 线性内存结构体：3 * 7 = 21 -> 修改宽=10 -> 10 + 7 = 17
+        盒 ＝ 盒子 ｛ 宽：3，高：7 ｝
+        盒。宽 ＝ 10
+        甲1 ＝ 盒。宽 ＋ 盒。高
+        # 2. 动态扩容列表 + 追加 + 长度 + 索引读写：10+20+30+40 = 100, 长=4
+        列 ＝ 【10，20】
+        追加（列，30）
+        追加（列，40）
+        甲2 ＝ 列【0】＋ 列【1】＋ 列【2】＋ 列【3】＋ 长度（列）
+        # 3. 静态 Data Section 文本 + 动态拼接 + 比较 + 长度
+        文 ＝ “Hello” ＋ “_WASM”
+        甲3 ＝ 长度（文）× 10 ＋ （文 ＝＝ “Hello_WASM”）
+        # 4. 闭包捕获 + WebAssembly Table/Element call_indirect
+        基 ＝ 50
+        加基 ＝ 函数（数）｛ 返回 数 ＋ 基 ｝
+        甲4 ＝ 加基（25）
+        # 17 + 104 + 101 + 75 = 297
+        返回 甲1 ＋ 甲2 ＋ 甲3 ＋ 甲4
+    ｝
+    』
+    生1 ＝ 写出WASM文件（堆源，“dist/test_wasm_heap.wasm”）
+    若 ！开头是（生1，“【WASM 1.0 二进制模块生成成功】”）｛
+        返回 生1
+    ｝
+    生2 ＝ 生成纯灵语自举WASM检查器（“playground/ling_selfhost_checker.wasm”）
+    若 ！开头是（生2，“【WASM 1.0 二进制模块生成成功】”）｛
+        返回 生2
+    ｝
+    脚本 ＝ 『
+const fs = require('fs');
+(async () => {
+  const b1 = fs.readFileSync('dist/test_wasm_heap.wasm');
+  const v1 = WebAssembly.validate(b1);
+  const m1 = await WebAssembly.instantiate(b1);
+  const heapRes = m1.instance.exports.main().toString();
+
+  const b2 = fs.readFileSync('playground/ling_selfhost_checker.wasm');
+  const v2 = WebAssembly.validate(b2);
+  const m2 = await WebAssembly.instantiate(b2);
+  const ex = m2.instance.exports;
+  const enc = new TextEncoder();
+  const dec = new TextDecoder();
+  function runCheck(src) {
+    const bytes = enc.encode(src);
+    const p = Number(ex.ling_wasm_alloc(BigInt(bytes.length + 1)));
+    new Uint8Array(ex.memory.buffer, p, bytes.length).set(bytes);
+    const ok = ex.ling_selfhost_check(BigInt(p), BigInt(bytes.length));
+    const rp = Number(ex.ling_wasm_result_ptr());
+    const rl = Number(ex.ling_wasm_result_len());
+    const txt = dec.decode(new Uint8Array(ex.memory.buffer, rp, rl));
+    return ok.toString() + ':' + txt;
+  }
+  const good = runCheck('流程 主（）-》 整数 ｛ 返回 42 ｝');
+  const bad = runCheck('流程 坏（）｛ 返回 1');
+  console.log('HEAP_V=' + v1 + '|HEAP=' + heapRes + '|CHK_V=' + v2 + '|GOOD=' + good + '|BAD=' + bad);
+})();
+』
+    写文件（“dist/verify_wasm_v1.js”，脚本）
+    码 ＝ 调动态库（“msvcrt.dll”，“system”，“整数”，【“node dist\\verify_wasm_v1.js > dist\\verify_wasm_v1.out”】，【“文本”】）
+    若 码 ！＝ 0 、、 ！文件存在（“dist/verify_wasm_v1.out”）｛
+        返回 “NODE_FAIL:” ＋ 转文本（码）
+    ｝
+    返回 读文件（“dist/verify_wasm_v1.out”）
+｝
+
+测试 “WASM-1. 统一 MIR -> WebAssembly 1.0 二进制模块：Node.js WebAssembly.validate + 递归/循环/混合浮点/线性内存实跑！” ｛
+    输入：验收WASM编译与Node实跑（）
+    断言 包含（结果，“VALID=true”）
+    断言 包含（结果，“MAIN=143”）
+    断言 包含（结果，“FIB8=21”）
+｝
+
+测试 “WASM-2. v1.0 全堆运行时（结构/列表/文本/闭包call_indirect）+ 0%-Rust 纯灵语自举 WASM 检查器 Node.js 实跑！” ｛
+    输入：验收WASM全运行时与自举检查器（）
+    断言 包含（结果，“HEAP_V=true”）
+    断言 包含（结果，“HEAP=297”）
+    断言 包含（结果，“CHK_V=true”）
+    断言 包含（结果，“GOOD=1:{\"ok\":true,\"engine\":\"0%-rust-pure-ling-wasm\"”）
+    断言 包含（结果，“BAD=0:{\"ok\":false”）
+｝
+
+函数 验收WASMV2MapADTGC（）-》 文本 ｛
+    源 ＝ 『
+    类型 形状 ＝ 圆形（整数）、矩形（整数，整数）、空点
+
+    函数 算面积（形：形状）-》 整数 ｛
+        匹配 形 ｛
+            圆形（半）：｛ 返回 半 × 半 × 3 ｝
+            矩形（宽，高）：｛ 返回 宽 × 高 ｝
+            空点：｛ 返回 0 ｝
+        ｝
+        返回 0
+    ｝
+
+    流程 主（）-》 整数 ｛
+        # 1. 哈希映射 + 扩容 + 所有键 + 删除
+        图 ＝ 映射 ｛ “甲”：10，“乙”：20 ｝
+        图【“丙”】＝ 30
+        键数 ＝ 长度（所有键（图））
+        删除（图，“乙”）
+        有乙 ＝ 映射含键（图，“乙”）
+        甲1 ＝ 图【“甲”】＋ 图【“丙”】＋ 键数 × 10 ＋ 有乙
+
+        # 2. ADT 代数枚举构造与模式匹配解构
+        圆 ＝ 圆形（5）
+        矩 ＝ 矩形（6，7）
+        甲2 ＝ 算面积（圆）＋ 算面积（矩）
+
+        # 3. Mark-Sweep 标记清扫 + 空闲链表复用 GC
+        保 ＝ “常驻_” ＋ 转文本（2026）
+        保活根（保）
+        位 ＝ 0
+        循环 位 《 80 ｛
+            废 ＝ “临时_” ＋ 转文本（位）
+            位 ＋＝ 1
+        ｝
+        清数 ＝ 内存回收（）
+        活后 ＝ 活跃对象数（）
+        退活根（）
+        甲3 ＝ 0
+        若 清数 》＝ 100 ＆＆ 活后 《＝ 5 ＆＆ 保 ＝＝ “常驻_2026” ｛
+            甲3 ＝ 200
+        ｝
+
+        # 4. 异常抛出与捕获
+        捕 ＝ 0
+        尝试 ｛
+            抛出 42
+        ｝ 捕获 错 ｛
+            捕 ＝ 错
+        ｝
+
+        # 70 + 117 + 200 + 42 = 429
+        返回 甲1 ＋ 甲2 ＋ 甲3 ＋ 捕
+    ｝
+    』
+    生 ＝ 写出WASM文件（源，“dist/test_wasm_v2.wasm”）
+    若 ！开头是（生，“【WASM 1.0 二进制模块生成成功】”）｛
+        返回 生
+    ｝
+    脚本 ＝ 『
+const fs = require('fs');
+(async () => {
+  const b = fs.readFileSync('dist/test_wasm_v2.wasm');
+  const v = WebAssembly.validate(b);
+  const m = await WebAssembly.instantiate(b);
+  const r = m.instance.exports.main().toString();
+  console.log('V2_VALID=' + v + '|V2_RES=' + r);
+})();
+』
+    写文件（“dist/verify_wasm_v2.js”，脚本）
+    码 ＝ 调动态库（“msvcrt.dll”，“system”，“整数”，【“node dist\\verify_wasm_v2.js > dist\\verify_wasm_v2.out”】，【“文本”】）
+    若 码 ！＝ 0 、、 ！文件存在（“dist/verify_wasm_v2.out”）｛
+        返回 “NODE_FAIL:” ＋ 转文本（码）
+    ｝
+    返回 读文件（“dist/verify_wasm_v2.out”）
+｝
+
+测试 “WASM-3. v2.0 全堆运行时：哈希映射(Map) + ADT代数枚举解构 + Mark-Sweep空闲链表复用GC + 异常捕获 Node.js 实跑！” ｛
+    输入：验收WASMV2MapADTGC（）
+    断言 包含（结果，“V2_VALID=true”）
+    断言 包含（结果，“V2_RES=429”）
+｝
+
+函数 验收WASM全功能纯灵语游乐场引擎（）-》 文本 ｛
+    生 ＝ 生成纯灵语自举WASM检查器（“playground/ling_selfhost_checker.wasm”）
+    若 ！开头是（生，“【WASM 1.0 二进制模块生成成功】”）｛
+        返回 生
+    ｝
+    脚本 ＝ 『
+const fs = require('fs');
+(async () => {
+  const b = fs.readFileSync('playground/ling_selfhost_checker.wasm');
+  const valid = WebAssembly.validate(b);
+  const { instance } = await WebAssembly.instantiate(b);
+  const ex = instance.exports;
+  const enc = new TextEncoder();
+  const dec = new TextDecoder('utf-8');
+  function writeS(s) {
+    const bytes = enc.encode(s);
+    const p = Number(ex.ling_wasm_alloc(BigInt(bytes.length + 1)));
+    new Uint8Array(ex.memory.buffer, p, bytes.length).set(bytes);
+    return { p: BigInt(p), l: BigInt(bytes.length) };
+  }
+  function readR() {
+    const p = Number(ex.ling_wasm_result_ptr());
+    const l = Number(ex.ling_wasm_result_len());
+    return dec.decode(new Uint8Array(ex.memory.buffer, p, l));
+  }
+  ex.ling_wasm_version();
+  const ver = readR();
+
+  // 1. Check valid full program + MIR
+  const validSrc = '结构 工单 ｛\n  ### 分类\n  分类：“退款”、“物流异常”\n  情绪分：1。。5\n｝\n流程 主（单：工单）-》 文本 ｛\n  匹配 单。分类 ｛\n    “退款”：返回 “好”\n    “物流异常”：返回 “查”\n  ｝\n｝';
+  const s1 = writeS(validSrc);
+  const ok1 = ex.ling_wasm_check(s1.p, s1.l);
+  const j1 = JSON.parse(readR());
+  const irOk = ex.ling_wasm_dump_ir(s1.p, s1.l);
+  const irTxt = readR();
+
+  // 2. Check E2020 + E2029 semantic diagnostics
+  const errSrc = '结构 工单分析 ｛\n  分类：“退款”、“物流异常”、“商品破损”\n  情绪分：1。。5\n｝\n流程 演（分析：工单分析）-》 文本 ｛\n  数 ＝ 分析。不存在字段\n  匹配 分析。分类 ｛\n    “退款”：返回 “退”\n  ｝\n  返回 “”\n｝';
+  const s2 = writeS(errSrc);
+  const ok2 = ex.ling_wasm_check(s2.p, s2.l);
+  const j2 = JSON.parse(readR());
+  const codes2 = j2.diagnostics.map(d => d.code).join(',');
+
+  // 3. Dual-track ASCII punctuation check (v3.2+ no E0010) + Formatter ASCII -> Pure Chinese
+  const asciiSrc = '流程 试(值: 整数) -> 整数 {\n  返回 值 + 1\n}';
+  const s3 = writeS(asciiSrc);
+  const okAscii = ex.ling_wasm_check(s3.p, s3.l);
+  const jAscii = JSON.parse(readR());
+  const asciiNoE0010 = (jAscii.diagnostics || []).every(d => d.code !== 'E0010');
+  ex.ling_wasm_fmt(s3.p, s3.l);
+  const fmtOut = readR();
+
+  // 4. SAP 5-stage fault-tolerant parse
+  const rawLlm = '<think>分析中</think>\n```json\n{\n  “分类”： “申请退款”，\n  “情绪分”： “5分”，\n}\n```';
+  const r4 = writeS(rawLlm);
+  const sapOk = ex.ling_wasm_sap_parse(s1.p, s1.l, r4.p, r4.l);
+  const sapJ = JSON.parse(readR());
+
+  console.log(JSON.stringify({
+    valid, ver, ok1: Number(ok1), structs: j1.summary.structs, flows: j1.summary.flows,
+    irOk: Number(irOk), hasMir: irTxt.includes('0%-Rust'),
+    ok2: Number(ok2), codes2,
+    okAscii: Number(okAscii), asciiNoE0010,
+    fmtOk: fmtOut.includes('（值： 整数） -》 整数 ｛') || (fmtOut.includes('（') && fmtOut.includes('-》') && fmtOut.includes('｛')),
+    sapOk: Number(sapOk), sapStruct: sapJ.struct_name, sapCat: sapJ.value && sapJ.value['分类'],
+    sapScore: sapJ.value && sapJ.value['情绪分'], sapThink: sapJ.thinking, sapWarns: (sapJ.warnings || []).length
+  }));
+})();
+』
+    写文件（“dist/verify_wasm_v4.js”，脚本）
+    码 ＝ 调动态库（“msvcrt.dll”，“system”，“整数”，【“node dist\\verify_wasm_v4.js > dist\\verify_wasm_v4.out”】，【“文本”】）
+    若 码 ！＝ 0 、、 ！文件存在（“dist/verify_wasm_v4.out”）｛
+        返回 “NODE_FAIL:” ＋ 转文本（码）
+    ｝
+    返回 读文件（“dist/verify_wasm_v4.out”）
+｝
+
+测试 “WASM-4. v3.4 0%-Rust 纯灵语游乐场 WASM：双轨标点兼容 + check(E2020/E2029) + MIR + 格式化 + SAP五阶段容错！” ｛
+    输入：验收WASM全功能纯灵语游乐场引擎（）
+    断言 包含（结果，“\"valid\":true”）
+    断言 包含（结果，“3.4.0-pure-ling-wasm”）
+    断言 包含（结果，“\"ok1\":1”）
+    断言 包含（结果，“\"hasMir\":true”）
+    断言 包含（结果，“E2020”）
+    断言 包含（结果，“E2029”）
+    断言 包含（结果，“\"okAscii\":1”）
+    断言 包含（结果，“\"asciiNoE0010\":true”）
+    断言 包含（结果，“\"fmtOk\":true”）
+    断言 包含（结果，“\"sapOk\":1”）
+    断言 包含（结果，“\"sapCat\":\"退款\"”）
+    断言 包含（结果，“\"sapScore\":5”）
+｝
+
+测试 “WASM-5. P1深化：标准 WASI Preview 1 (wasi_snapshot_preview1.fd_write) Import Section + _start 实跑中文 stdout！” ｛
+    输入：验收WASI标准输出（）
+    断言 包含（结果，“\"valid\":true”）
+    断言 包含（结果，“你好，灵语 WASI Preview 1！”）
+｝
+
+函数 验收WASM位运算与幂运算（）-》 文本 ｛
+    源 ＝ 『
+    接口 可加权 ｛
+        函数 权重（自身）-》 整数
+        函数 放大（自身）-》 整数 ｛ 返回 自身。权重（）×× 2 ｝
+    ｝
+    结构 节点 ｛ 值：整数 ｝
+    实现 可加权 为 节点 ｛
+        函数 权重（自身）-》 整数 ｛ 返回 自身。值 ｝
+    ｝
+    流程 算位幂（甲：整数，乙：整数）-》 整数 ｛
+        节 ＝ 节点 ｛ 值：乙 ｝
+        和 ＝ 0
+        遍历 位 在 1。。＝4 ｛
+            匹配 位 ｛
+                1 、 2 -》 ｛ 和 ＋＝ 位 ｝
+                3 、 4 若 位 ＝＝ 4 -》 ｛ 和 ＋＝ 10 ｝
+                默认 -》 ｛ 和 ＋＝ 5 ｝
+            ｝
+        ｝
+        # 1+2+5+10 = 18; 放大(3)=9; ((~0 & 255) ^ 15) | 16 = 240; (甲 << 2) + (甲 >> 1) = 40+5=45 (甲=10)
+        位果 ＝ （（～0 ＆ 255）＾ 15）｜ 16
+        移果 ＝ 左移（甲，2）＋ 右移（甲，1）
+        返回 和 ＋ 节。放大（）＋ 位果 ＋ 移果
+    ｝
+    』
+    果 ＝ 编译为WASM模块（源）
+    若 ！果。成功 ｛ 返回 “WASM_BIT_FAIL:” ＋ 果。错误 ｝
+    总长 ＝ 长度（果。字节表）
+    缓 ＝ 分配内存（总长）
+    位 ＝ 0
+    循环 位 《 总长 ｛
+        写内存整数（缓，位，果。字节表【位】，1）
+        位 ＋＝ 1
+    ｝
+    若 加载动态库（“kernel32.dll”）！＝ 0 ｛
+        柄 ＝ 调动态库（“kernel32.dll”，“CreateFileW”，“整数”，【“dist/test_v23_bit.wasm”，1073741824，0，0，2，128，0】，【“宽文本”，“整数”，“整数”，“指针”，“整数”，“整数”，“指针”】）
+        写数 ＝ 分配内存（8）
+        调动态库（“kernel32.dll”，“WriteFile”，“布尔”，【柄，缓，总长，写数，0】，【“指针”，“指针”，“整数”，“指针”，“指针”】）
+        调动态库（“kernel32.dll”，“CloseHandle”，“布尔”，【柄】，【“指针”】）
+        释放内存（写数）
+    ｝ 否则 ｛
+        标库 ＝ “libc.so.6”
+        若 加载动态库（“libSystem.B.dylib”）！＝ 0 ｛ 标库 ＝ “libSystem.B.dylib” ｝
+        档柄 ＝ 调动态库（标库，“fopen”，“指针”，【“dist/test_v23_bit.wasm”，“wb”】，【“文本”，“文本”】）
+        调动态库（标库，“fwrite”，“整数”，【缓，1，总长，档柄】，【“指针”，“整数”，“整数”，“指针”】）
+        调动态库（标库，“fclose”，“整数”，【档柄】，【“指针”】）
+    ｝
+    释放内存（缓）
+    脚本 ＝ 『
+const fs = require('fs');
+(async () => {
+  const bytes = fs.readFileSync('dist/test_v23_bit.wasm');
+  const valid = WebAssembly.validate(bytes);
+  const { instance } = await WebAssembly.instantiate(bytes);
+  const v = instance.exports['算位幂'](10n, 3n);
+  console.log(JSON.stringify({ valid, v: Number(v) }));
+})();
+』
+    写文件（“dist/verify_v23_bit.js”，脚本）
+    若 加载动态库（“msvcrt.dll”）！＝ 0 ｛
+        调动态库（“msvcrt.dll”，“system”，“整数”，【“node dist\\verify_v23_bit.js > dist\\verify_v23_bit.out”】，【“文本”】）
+    ｝ 否则 ｛
+        标库 ＝ “libc.so.6”
+        若 加载动态库（“libSystem.B.dylib”）！＝ 0 ｛ 标库 ＝ “libSystem.B.dylib” ｝
+        调动态库（标库，“system”，“整数”，【“node dist/verify_v23_bit.js > dist/verify_v23_bit.out”】，【“文本”】）
+    ｝
+    若 ！文件存在（“dist/verify_v23_bit.out”）｛ 返回 “WASM_BIT_NODE_FAIL” ｝
+    返回 读文件（“dist/verify_v23_bit.out”）
+｝
+
+测试 “WASM-6. v2.3 全特性编译至 WASM 并实跑验证（位运算/移位/快速幂/闭区间/或模式守卫/接口默认方法）！” ｛
+    输入：验收WASM位运算与幂运算（）
+    断言 包含（结果，“\"valid\":true”）
+    断言 包含（结果，“\"v\":312”）
+｝
+
+函数 验收WASM浏览器沙盒执行引擎（）-》 文本 ｛
+    生 ＝ 生成纯灵语自举WASM检查器（“playground/ling_selfhost_checker.wasm”）
+    若 ！开头是（生，“【WASM 1.0 二进制模块生成成功】”）｛
+        返回 生
+    ｝
+    脚本 ＝ 『
+const fs = require('fs');
+(async () => {
+  const bytes = fs.readFileSync('playground/ling_selfhost_checker.wasm');
+  const valid = WebAssembly.validate(bytes);
+  const mod = await WebAssembly.compile(bytes);
+  const enc = new TextEncoder();
+  const dec = new TextDecoder('utf-8');
+  function run(src, entry = '') {
+    const inst = new WebAssembly.Instance(mod, {});
+    const ex = inst.exports;
+    const write = (s) => {
+      const b = enc.encode(s);
+      const p = Number(ex.ling_wasm_alloc(BigInt(b.length + 1)));
+      if (b.length > 0) new Uint8Array(ex.memory.buffer, p, b.length).set(b);
+      return [BigInt(p), BigInt(b.length)];
+    };
+    const [sp, sl] = write(src);
+    const [ep, el] = write(entry);
+    ex.ling_wasm_run(sp, sl, ep, el);
+    const rp = Number(ex.ling_wasm_result_ptr());
+    const rl = Number(ex.ling_wasm_result_len());
+    return JSON.parse(dec.decode(new Uint8Array(ex.memory.buffer, rp, rl)));
+  }
+  const r1 = run('函数 斐（数：整数）-》 整数 ｛ 若 数 《＝ 1 ｛ 返回 数 ｝ 返回 斐（数 － 1）＋ 斐（数 － 2） ｝\n流程 主（）-》 整数 ｛ 打印（“你好灵语”）\n列 ＝ 过滤（【1，2，3，4】，函数（甲）｛ 返回 甲 ％ 2 ＝＝ 0 ｝）\n返回 斐（10）＋ 长度（列）× 10 ｝');
+  const r2 = run('结构 盒 ｛ 宽：小数，高：小数 ｝\n实现 盒 ｛ 函数 面积（自身）-》 小数 ｛ 返回 自身。宽 × 自身。高 ｝ ｝\n流程 主（）-》 文本 ｛ 乙 ＝ 盒 ｛ 宽：3.0，高：4.0 ｝\n返回 “面积＝【【乙。面积（）】】” ｝');
+  const r3 = run('函数 翻倍（甲：整数）-》 整数 ｛ 返回 甲 × 2 ｝\n测试 “乘二” ｛ 输入：翻倍（21）\n断言 结果 ＝＝ 42 ｝', '__tests__');
+  const r4 = run('流程 主（）-》 整数 ｛ 循环 1 ｛ 数 ＝ 1 ｝\n返回 0 ｝');
+  console.log(JSON.stringify({
+    valid,
+    r1_ok: r1.ok, r1_val: r1.value, r1_out: r1.stdout[0],
+    r2_ok: r2.ok, r2_val: r2.value,
+    r3_ok: r3.ok, r3_pass: r3.tests[0] && r3.tests[0].ok,
+    r4_guarded: !r4.ok && r4.error.includes('自动中止')
+  }));
+})();
+』
+    写文件（“dist/verify_wasm_v7.js”，脚本）
+    若 加载动态库（“msvcrt.dll”）！＝ 0 ｛
+        调动态库（“msvcrt.dll”，“system”，“整数”，【“node dist\\verify_wasm_v7.js > dist\\verify_wasm_v7.out”】，【“文本”】）
+    ｝ 否则 ｛
+        标库 ＝ “libc.so.6”
+        若 加载动态库（“libSystem.B.dylib”）！＝ 0 ｛ 标库 ＝ “libSystem.B.dylib” ｝
+        调动态库（标库，“system”，“整数”，【“node dist/verify_wasm_v7.js > dist/verify_wasm_v7.out”】，【“文本”】）
+    ｝
+    若 ！文件存在（“dist/verify_wasm_v7.out”）｛ 返回 “WASM7_NODE_FAIL” ｝
+    返回 读文件（“dist/verify_wasm_v7.out”）
+｝
+
+测试 “WASM-7. v3.1 0%-Rust 纯灵语浏览器沙盒执行引擎 ling_wasm_run：递归/闭包/打印/插值/测试块/死循环护栏！” ｛
+    输入：验收WASM浏览器沙盒执行引擎（）
+    断言 包含（结果，“\"valid\":true”）
+    断言 包含（结果，“\"r1_ok\":true”）
+    断言 包含（结果，“\"r1_val\":\"75\"”）
+    断言 包含（结果，“你好灵语”）
+    断言 包含（结果，“\"r2_val\":\"面积＝12.0\"”）
+    断言 包含（结果，“\"r3_pass\":true”）
+    断言 包含（结果，“\"r4_guarded\":true”）
+｝
+
+函数 验收WASI通用程序与WASM共享库（）-》 文本 ｛
+    wasi源 ＝ 『
+    函数 阶乘（数：整数）-》 整数 ｛
+        若 数 《＝ 1 ｛ 返回 1 ｝
+        返回 数 × 阶乘（数 － 1）
+    ｝
+    流程 主（）-》 整数 ｛
+        打印（“灵语WASI通用实跑”）
+        打印（阶乘（6））
+        打印（真）
+        返回 0
+    ｝
+    』
+    生1 ＝ 写出WASI文件（wasi源，“dist/test_wasi_gen.wasm”，“主”，“.”）
+    若 ！包含（生1，“生成成功”）｛ 返回 “WASI_GEN_FAIL:” ＋ 生1 ｝
+
+    lib源 ＝ 『
+    函数 未用死函数（甲：整数）-》 整数 ｛ 返回 甲 × 999 ｝
+    函数 求和（甲：整数，乙：整数）-》 整数 ｛ 返回 甲 ＋ 乙 ｝
+    函数 问好（名：文本）-》 文本 ｛ 返回 “你好，” ＋ 名 ｝
+    』
+    生2 ＝ 写出WASM共享库文件（lib源，“dist/test_lib_mod.wasm”，【“求和”，“问好”，“ling_wasm_alloc”】，映射 ｛ “求和”：“add_i64”，“问好”：“greet_utf8” ｝，“.”）
+    若 ！包含（生2，“生成成功”）｛ 返回 “WASM_LIB_FAIL:” ＋ 生2 ｝
+
+    脚本 ＝ 『
+const fs = require('fs');
+(async () => {
+  const b1 = fs.readFileSync('dist/test_wasi_gen.wasm');
+  const v1 = WebAssembly.validate(b1);
+  let out = '';
+  let mem = null;
+  const i1 = (await WebAssembly.instantiate(b1, {
+    wasi_snapshot_preview1: {
+      fd_write(fd, iovs, len, nw) {
+        const dv = new DataView(mem.buffer);
+        let tot = 0;
+        for (let i = 0; i < len; i++) {
+          const p = dv.getUint32(iovs + i * 8, true);
+          const l = dv.getUint32(iovs + i * 8 + 4, true);
+          out += Buffer.from(mem.buffer, p, l).toString('utf8');
+          tot += l;
+        }
+        dv.setUint32(nw, tot, true);
+        return 0;
+      }
+    }
+  })).instance;
+  mem = i1.exports.memory;
+  i1.exports._start();
+
+  const b2 = fs.readFileSync('dist/test_lib_mod.wasm');
+  const v2 = WebAssembly.validate(b2);
+  const i2 = (await WebAssembly.instantiate(b2, {})).instance;
+  const ex = i2.exports;
+  const addRes = Number(ex.add_i64(19n, 23n));
+  const enc = new TextEncoder();
+  const dec = new TextDecoder('utf-8');
+  const nb = enc.encode('WASM库');
+  const ptr = Number(ex.ling_wasm_alloc(BigInt(nb.length + 1)));
+  new Uint8Array(ex.memory.buffer, ptr, nb.length).set(nb);
+  new Uint8Array(ex.memory.buffer, ptr + nb.length, 1)[0] = 0;
+  const rp = Number(ex.greet_utf8(BigInt(ptr)));
+  const u8 = new Uint8Array(ex.memory.buffer);
+  let end = rp;
+  while (u8[end] !== 0) end++;
+  const greet = dec.decode(u8.subarray(rp, end));
+  const exportKeys = Object.keys(ex).sort();
+  console.log(JSON.stringify({ v1, out: out.trim().split('\n'), v2, b2Size: b2.length, addRes, greet, exportKeys }));
+})();
+』
+    写文件（“dist/verify_wasm_v8.js”，脚本）
+    若 加载动态库（“msvcrt.dll”）！＝ 0 ｛
+        调动态库（“msvcrt.dll”，“system”，“整数”，【“node dist\\verify_wasm_v8.js > dist\\verify_wasm_v8.out”】，【“文本”】）
+    ｝ 否则 ｛
+        标库 ＝ “libc.so.6”
+        若 加载动态库（“libSystem.B.dylib”）！＝ 0 ｛ 标库 ＝ “libSystem.B.dylib” ｝
+        调动态库（标库，“system”，“整数”，【“node dist/verify_wasm_v8.js > dist/verify_wasm_v8.out”】，【“文本”】）
+    ｝
+    若 ！文件存在（“dist/verify_wasm_v8.out”）｛ 返回 “WASM8_NODE_FAIL” ｝
+    返回 读文件（“dist/verify_wasm_v8.out”）
+｝
+
+测试 “WASM-8. v3.4 通用 WASI Preview 1 (任意递归+打印文本/整/布尔) + WASM 共享库 Tree-Shaking 多函数别名导出实跑！” ｛
+    输入：验收WASI通用程序与WASM共享库（）
+    断言 包含（结果，“\"v1\":true”）
+    断言 包含（结果，“灵语WASI通用实跑”）
+    断言 包含（结果，“720”）
+    断言 包含（结果，“真”）
+    断言 包含（结果，“\"v2\":true”）
+    断言 包含（结果，“\"addRes\":42”）
+    断言 包含（结果，“你好，WASM库”）
+    断言 包含（结果，“add_i64”）
+    断言 包含（结果，“greet_utf8”）
+｝

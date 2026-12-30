@@ -1,0 +1,401 @@
+# 单元测试：test_lsp.ling（原 bootstrap/灵语语言服务器.ling）
+引入 “compiler/06_tooling/lsp/lsp_server”
+
+# ============================================================
+# 十一、全面验收测试（类型化 JSON + 作用域感知 + 全能力）
+# ============================================================
+
+函数 LSP全链路验收（）-》 映射《文本，文本》 ｛
+    态 ＝ 创建LSP状态（）
+    初 ＝ 处理LSP消息（态，“{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}”）
+    初解 ＝ 反序列化（初）
+    开 ＝ 处理LSP消息（态，序列化（映射 ｛
+        “jsonrpc”：“2.0”，
+        “method”：“textDocument/didOpen”，
+        “params”：映射 ｛
+            “textDocument”：映射 ｛
+                “uri”：“file:///demo.ling”，
+                “languageId”：“ling”，
+                “version”：1，
+                “text”：“函数 计算(甲:整数)->整数 { 返回 甲 + 1 }”
+            ｝
+        ｝
+    ｝））
+    开解 ＝ 反序列化（开）
+    修 ＝ 处理LSP消息（态，序列化（映射 ｛
+        “jsonrpc”：“2.0”，
+        “id”：3，
+        “method”：“textDocument/codeAction”，
+        “params”：映射 ｛
+            “textDocument”：映射 ｛ “uri”：“file:///demo.ling” ｝，
+            “context”：映射 ｛ “diagnostics”：【映射 ｛ “message”：“[E0010] 纯中文模式禁用英文标点” ｝】 ｝
+        ｝
+    ｝））
+    修解 ＝ 反序列化（修）
+
+    规范码 ＝ “函数 累加（限：整数）-》 整数 ｛\n    总 ＝ 0\n    返回 总 ＋ 限\n｝”
+    处理LSP消息（态，序列化（映射 ｛
+        “jsonrpc”：“2.0”，
+        “method”：“textDocument/didChange”，
+        “params”：映射 ｛
+            “textDocument”：映射 ｛ “uri”：“file:///ok.ling”， “version”：2 ｝，
+            “contentChanges”：【映射 ｛ “text”：规范码 ｝】
+        ｝
+    ｝））
+    定 ＝ LSP查找定义按位置（“file:///ok.ling”，规范码，2，7）
+    引 ＝ LSP查找全部引用（规范码，“总”）
+    改 ＝ LSP重命名符号（规范码，“总”，“和”）
+    补 ＝ LSP补全列表（规范码，“累”）
+    返回 映射 ｛
+        “初名”：转文本（初解【“result”】【“serverInfo”】【“name”】），
+        “初版”：转文本（初解【“result”】【“serverInfo”】【“version”】），
+        “诊错”：转文本（开解【“params”】【“diagnostics”】【0】【“code”】），
+        “诊重”：转文本（开解【“params”】【“diagnostics”】【0】【“severity”】），
+        “快修”：转文本（包含（修解【“result”】【0】【“edit”】【“changes”】【“file:///demo.ling”】【0】【“newText”】，“函数 计算（甲：整数）”）），
+        “定行”：转文本（定。range。start。line），
+        “引数”：转文本（长度（引）），
+        “改后”：转文本（包含（改，“和 ＝ 0”）＆＆ 包含（改，“返回 和 ＋ 限”）），
+        “补中”：转文本（包含（拼接（补，“,”），“累加”））
+    ｝
+｝
+
+测试 “LSP-1. 纯 .ling LSP 服务器：initialize / 双轨标点风格提示 / 一键规范 / 定义 / 引用 / 安全重命名 / 补全！” ｛
+    输入：LSP全链路验收（）
+    断言 结果【“初名”】＝＝ “ling-lsp”
+    断言 结果【“初版”】＝＝ “2.3.0”
+    断言 结果【“诊错”】＝＝ “W303”
+    断言 结果【“诊重”】＝＝ “4”
+    断言 结果【“快修”】＝＝ “真”
+    断言 结果【“定行”】＝＝ “1”
+    断言 结果【“引数”】＝＝ “2”
+    断言 结果【“改后”】＝＝ “真”
+    断言 结果【“补中”】＝＝ “真”
+｝
+
+函数 LSP类型化契约验收（）-》 布尔 ｛
+    态 ＝ 创建LSP状态（）
+    初文本 ＝ 处理LSP消息（态，『{"jsonrpc":"2.0","id":7,"method":"initialize"}』）
+    若 包含（初文本，“\"textDocumentSync\":\"1\"”） 、、 包含（初文本，“\"hoverProvider\":\"true\"”） ｛
+        返回 假
+    ｝
+    初 ＝ 反序列化（初文本）
+    若 初【“id”】！＝ 7 ｛
+        返回 假
+    ｝
+    能力 ＝ 初【“result”】【“capabilities”】
+    若 能力【“textDocumentSync”】！＝ 1 、、 能力【“hoverProvider”】！＝ 真 、、 能力【“definitionProvider”】！＝ 真 ｛
+        返回 假
+    ｝
+    若 能力【“referencesProvider”】！＝ 真 、、 能力【“documentSymbolProvider”】！＝ 真 、、 能力【“codeActionProvider”】！＝ 真 ｛
+        返回 假
+    ｝
+    若 能力【“documentFormattingProvider”】！＝ 真 、、 能力【“renameProvider”】【“prepareProvider”】！＝ 真 ｛
+        返回 假
+    ｝
+    若 长度（能力【“completionProvider”】【“triggerCharacters”】）！＝ 4 ｛
+        返回 假
+    ｝
+
+    坏码 ＝ “流程 测（）-》 整数 ｛\n    返回 未定义变量\n｝”
+    诊文 ＝ 处理LSP消息（态，序列化（映射 ｛
+        “jsonrpc”：“2.0”，
+        “method”：“textDocument/didOpen”，
+        “params”：映射 ｛ “textDocument”：映射 ｛ “uri”：“file:///bad.ling”，“text”：坏码 ｝ ｝
+    ｝））
+    诊 ＝ 反序列化（诊文）【“params”】【“diagnostics”】
+    若 长度（诊）！＝ 1 、、 诊【0】【“severity”】！＝ 1 、、 诊【0】【“code”】！＝ “E2012” 、、 诊【0】【“source”】！＝ “ling-selfhost” ｛
+        返回 假
+    ｝
+    若 诊【0】【“range”】【“start”】【“line”】！＝ 1 、、 诊【0】【“range”】【“start”】【“character”】！＝ 7 ｛
+        返回 假
+    ｝
+
+    待格 ＝ “流程 测(x: 整数) -> 整数 {\n返回 x + 1\n}”
+    处理LSP消息（态，序列化（映射 ｛
+        “jsonrpc”：“2.0”，
+        “method”：“textDocument/didOpen”，
+        “params”：映射 ｛ “textDocument”：映射 ｛ “uri”：“file:///fmt.ling”，“text”：待格 ｝ ｝
+    ｝））
+    格响应 ＝ 反序列化（处理LSP消息（态，『{"jsonrpc":"2.0","id":8,"method":"textDocument/formatting","params":{"textDocument":{"uri":"file:///fmt.ling"}}}』））
+    若 长度（格响应【“result”】）！＝ 1 ｛
+        返回 假
+    ｝
+    若 ！包含（格响应【“result”】【0】【“newText”】，“流程 测（x： 整数） -》 整数 ｛”） ｛
+        返回 假
+    ｝
+
+    规范 ＝ “流程 算（原：整数）-》 整数 ｛\n    结果 ＝ 原 ＋ 1\n    返回 结果\n｝”
+    处理LSP消息（态，序列化（映射 ｛
+        “jsonrpc”：“2.0”，
+        “method”：“textDocument/didOpen”，
+        “params”：映射 ｛ “textDocument”：映射 ｛ “uri”：“file:///ren.ling”，“text”：规范 ｝ ｝
+    ｝））
+    预改 ＝ 反序列化（处理LSP消息（态，『{"jsonrpc":"2.0","id":9,"method":"textDocument/prepareRename","params":{"textDocument":{"uri":"file:///ren.ling"},"position":{"line":1,"character":5}}}』））
+    若 预改【“result”】【“placeholder”】！＝ “结果” 、、 预改【“result”】【“range”】【“start”】【“line”】！＝ 1 ｛
+        返回 假
+    ｝
+    改果 ＝ 反序列化（处理LSP消息（态，『{"jsonrpc":"2.0","id":10,"method":"textDocument/rename","params":{"textDocument":{"uri":"file:///ren.ling"},"position":{"line":1,"character":5},"newName":"总和"}}』））
+    编表 ＝ 改果【“result”】【“changes”】【“file:///ren.ling”】
+    若 长度（编表）！＝ 2 、、 编表【0】【“newText”】！＝ “总和” ｛
+        返回 假
+    ｝
+
+    补果 ＝ 反序列化（处理LSP消息（态，『{"jsonrpc":"2.0","id":11,"method":"textDocument/completion","params":{"textDocument":{"uri":"file:///ren.ling"},"position":{"line":2,"character":7}}}』））
+    若 补果【“result”】【“isIncomplete”】！＝ 假 、、 长度（补果【“result”】【“items”】）《 107 ｛
+        返回 假
+    ｝
+    # 校验 107 个内置原语全覆盖
+    内置 ＝ 构建内置函数表（）
+    满补 ＝ 反序列化（处理LSP消息（态，『{"jsonrpc":"2.0","id":12,"method":"textDocument/completion","params":{"textDocument":{"uri":"file:///ren.ling"},"position":{"line":2,"character":4}}}』））
+    补集 ＝ 映射 ｛｝
+    遍历 条 在 满补【“result”】【“items”】 ｛
+        补集【转文本（条【“label”】）】＝ 真
+    ｝
+    遍历 键，值 在 内置 ｛
+        若 补集【键】＝＝ 无 ｛
+            返回 假
+        ｝
+    ｝
+    返回 真
+｝
+
+测试 “LSP-2. 严格类型化 JSON 协议契约：capabilities / diagnostics / formatting / prepareRename / rename / 107 内置补全！” ｛
+    输入：LSP类型化契约验收（）
+    断言 结果
+｝
+
+函数 LSP作用域与文档符号验收（）-》 映射《文本，文本》 ｛
+    态 ＝ 创建LSP状态（）
+    示例 ＝ 拼接（【
+        “常量 税率：小数 ＝ 0.1”，
+        “类型 形状 ＝ 圆形（小数）、空点”，
+        “结构 盒 ｛”，
+        “    值：整数”，
+        “｝”，
+        “实现 盒 ｛”，
+        “    函数 翻倍（自身）-》 整数 ｛”，
+        “        返回 自身。值 × 2”，
+        “    ｝”，
+        “｝”，
+        “流程 甲（入：整数）-》 整数 ｛”，
+        “    局 ＝ 入 ＋ 1”，
+        “    返回 局”，
+        “｝”，
+        “流程 乙（入：整数）-》 整数 ｛”，
+        “    局 ＝ 入 × 2”，
+        “    盒子 ＝ 盒 ｛ 值：局 ｝”，
+        『    话 ＝ “🎉” ＋ 盒子。值』，
+        “    返回 盒子。翻倍（）”，
+        “｝”
+    】，“\n”）
+    uri ＝ “file:///scope.ling”
+    处理LSP消息（态，序列化（映射 ｛
+        “jsonrpc”：“2.0”，
+        “method”：“textDocument/didOpen”，
+        “params”：映射 ｛ “textDocument”：映射 ｛ “uri”：uri，“text”：示例 ｝ ｝
+    ｝））
+
+    # 1. 作用域感知 definition：乙 中 `    盒子 ＝ 盒 ｛ 值：局 ｝`（第 16 行）中 `局` -> 第 15 行（乙 内的 局）
+    定局 ＝ 反序列化（处理LSP消息（态，序列化（映射 ｛
+        “jsonrpc”：“2.0”，“id”：20，“method”：“textDocument/definition”，
+        “params”：映射 ｛ “textDocument”：映射 ｛ “uri”：uri ｝，“position”：映射 ｛ “line”：16，“character”：16 ｝ ｝
+    ｝）））
+
+    # 2. 乙 中参数 `入`（第 15 行 `    局 ＝ 入 × 2` 的 `入`）-> 乙 的参数第 14 行
+    定参 ＝ 反序列化（处理LSP消息（态，序列化（映射 ｛
+        “jsonrpc”：“2.0”，“id”：21，“method”：“textDocument/definition”，
+        “params”：映射 ｛ “textDocument”：映射 ｛ “uri”：uri ｝，“position”：映射 ｛ “line”：15，“character”：8 ｝ ｝
+    ｝）））
+
+    # 3. 成员跳转 `盒子。翻倍（）` -> 实现 盒 的 `翻倍` 方法（第 6 行）
+    定法 ＝ 反序列化（处理LSP消息（态，序列化（映射 ｛
+        “jsonrpc”：“2.0”，“id”：22，“method”：“textDocument/definition”，
+        “params”：映射 ｛ “textDocument”：映射 ｛ “uri”：uri ｝，“position”：映射 ｛ “line”：18，“character”：10 ｝ ｝
+    ｝）））
+
+    # 4. UTF-16 坐标：`    话 ＝ “🎉” ＋ 盒子。值`，🎉 占 2 个 UTF-16 单元，`盒子` 起点为 character 12
+    定UTF16 ＝ 反序列化（处理LSP消息（态，序列化（映射 ｛
+        “jsonrpc”：“2.0”，“id”：23，“method”：“textDocument/definition”，
+        “params”：映射 ｛ “textDocument”：映射 ｛ “uri”：uri ｝，“position”：映射 ｛ “line”：17，“character”：13 ｝ ｝
+    ｝）））
+
+    # 5. hover：悬停 `盒子` 展示结构字段
+    悬 ＝ 反序列化（处理LSP消息（态，序列化（映射 ｛
+        “jsonrpc”：“2.0”，“id”：24，“method”：“textDocument/hover”，
+        “params”：映射 ｛ “textDocument”：映射 ｛ “uri”：uri ｝，“position”：映射 ｛ “line”：18，“character”：7 ｝ ｝
+    ｝）））
+
+    # 6. documentSymbol：结构 盒 含 字段 `值` (kind=8) 与 实现方法 `翻倍` (kind=6) 作为 children
+    符响应 ＝ 反序列化（处理LSP消息（态，序列化（映射 ｛
+        “jsonrpc”：“2.0”，“id”：25，“method”：“textDocument/documentSymbol”，
+        “params”：映射 ｛ “textDocument”：映射 ｛ “uri”：uri ｝ ｝
+    ｝）））
+    符号列表 ＝ 符响应【“result”】
+    找到盒 ＝ 假
+    找到值 ＝ 假
+    找到翻倍 ＝ 假
+    遍历 项 在 符号列表 ｛
+        若 项【“name”】＝＝ “盒” ＆＆ 项【“kind”】＝＝ 23 ｛
+            找到盒 ＝ 真
+            遍历 子 在 项【“children”】 ｛
+                若 子【“name”】＝＝ “值” ＆＆ 子【“kind”】＝＝ 8 ｛
+                    找到值 ＝ 真
+                ｝
+                若 子【“name”】＝＝ “翻倍” ＆＆ 子【“kind”】＝＝ 6 ｛
+                    找到翻倍 ＝ 真
+                ｝
+            ｝
+        ｝
+    ｝
+
+    # 7. 点号成员补全：`    盒子。` 应补全结构字段 `值` 与实现方法 `翻倍`
+    点码 ＝ “结构 盒 ｛ 值：整数 ｝\n实现 盒 ｛\n    函数 翻倍（自身）-》 整数 ｛ 返回 自身。值 × 2 ｝\n｝\n流程 测（）-》 整数 ｛\n    盒子 ＝ 盒 ｛ 值：1 ｝\n    返回 盒子。\n｝”
+    处理LSP消息（态，序列化（映射 ｛
+        “jsonrpc”：“2.0”，“method”：“textDocument/didOpen”，
+        “params”：映射 ｛ “textDocument”：映射 ｛ “uri”：“file:///dot.ling”，“text”：点码 ｝ ｝
+    ｝））
+    点补 ＝ 反序列化（处理LSP消息（态，『{"jsonrpc":"2.0","id":26,"method":"textDocument/completion","params":{"textDocument":{"uri":"file:///dot.ling"},"position":{"line":6,"character":10}}}』））
+    点项 ＝ 点补【“result”】【“items”】
+    有字 ＝ 假
+    有法 ＝ 假
+    遍历 条 在 点项 ｛
+        若 条【“label”】＝＝ “值” ＆＆ 条【“kind”】＝＝ 5 ｛
+            有字 ＝ 真
+        ｝
+        若 条【“label”】＝＝ “翻倍” ＆＆ 条【“kind”】＝＝ 2 ｛
+            有法 ＝ 真
+        ｝
+    ｝
+
+    # 8. 跨文件 引入 符号跳转：引入 “标准/结构解析” -> 解析 剥离思考块
+    跨码 ＝ 『引入 “标准/结构解析”』＋ “\n流程 测（）-》 文本 ｛\n” ＋ 『    返回 剥离思考块（“x”）。正文』＋ “\n｝”
+    处理LSP消息（态，序列化（映射 ｛
+        “jsonrpc”：“2.0”，“method”：“textDocument/didOpen”，
+        “params”：映射 ｛ “textDocument”：映射 ｛ “uri”：“file:///cross.ling”，“text”：跨码 ｝ ｝
+    ｝））
+    跨定 ＝ 反序列化（处理LSP消息（态，『{"jsonrpc":"2.0","id":27,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///cross.ling"},"position":{"line":2,"character":8}}}』））
+
+    返回 映射 ｛
+        “定局行”：转文本（定局【“result”】【“range”】【“start”】【“line”】），
+        “定参行”：转文本（定参【“result”】【“range”】【“start”】【“line”】），
+        “定法行”：转文本（定法【“result”】【“range”】【“start”】【“line”】），
+        “定U16行”：转文本（定UTF16【“result”】【“range”】【“start”】【“line”】），
+        “悬含”：转文本（悬【“result”】【“contents”】【“kind”】＝＝ “markdown” ＆＆ 包含（悬【“result”】【“contents”】【“value”】，“结构<盒>”）），
+        “符号全”：转文本（找到盒 ＆＆ 找到值 ＆＆ 找到翻倍 ＆＆ 长度（符号列表）》＝ 5），
+        “点补全”：转文本（有字 ＆＆ 有法），
+        “跨文件”：转文本（包含（转文本（跨定【“result”】【“uri”】），“结构解析.ling”））
+    ｝
+｝
+
+测试 “LSP-3. AST 作用域感知跳转 / documentSymbol 层级符号 / 成员补全与悬停 / UTF-16 与跨文件引入！” ｛
+    输入：LSP作用域与文档符号验收（）
+    断言 结果【“定局行”】＝＝ “15”
+    断言 结果【“定参行”】＝＝ “14”
+    断言 结果【“定法行”】＝＝ “6”
+    断言 结果【“定U16行”】＝＝ “16”
+    断言 结果【“悬含”】＝＝ “真”
+    断言 结果【“符号全”】＝＝ “真”
+    断言 结果【“点补全”】＝＝ “真”
+    断言 结果【“跨文件”】＝＝ “真”
+｝
+
+函数 验收LSP作用域重命名与关闭清理（）-》 映射《文本，整数》 ｛
+    源 ＝ “流程 甲（）-》 整数 ｛\n    局 ＝ 1\n    返回 局\n｝\n流程 乙（）-》 整数 ｛\n    局 ＝ 2\n    返回 局\n｝”
+    态 ＝ 创建LSP状态（）
+    处理LSP消息（态，序列化（映射 ｛ “jsonrpc”：“2.0”，“method”：“textDocument/didOpen”，“params”：映射 ｛ “textDocument”：映射 ｛ “uri”：“file:///iso.ling”，“text”：源 ｝ ｝ ｝））
+    引 ＝ 反序列化（处理LSP消息（态，『{"jsonrpc":"2.0","id":31,"method":"textDocument/references","params":{"textDocument":{"uri":"file:///iso.ling"},"position":{"line":5,"character":4}}}』））
+    改 ＝ 反序列化（处理LSP消息（态，『{"jsonrpc":"2.0","id":32,"method":"textDocument/rename","params":{"textDocument":{"uri":"file:///iso.ling"},"position":{"line":5,"character":4},"newName":"新局"}}』））
+    关 ＝ 反序列化（处理LSP消息（态，『{"jsonrpc":"2.0","method":"textDocument/didClose","params":{"textDocument":{"uri":"file:///iso.ling"}}}』））
+    关后存在 ＝ 0
+    若 态。文档表【“file:///iso.ling”】！＝ 无 ｛
+        关后存在 ＝ 1
+    ｝
+    返回 映射 ｛
+        “引用数”：长度（引【“result”】），
+        “重命名数”：长度（改【“result”】【“changes”】【“file:///iso.ling”】），
+        “关后诊数”：长度（关【“params”】【“diagnostics”】），
+        “关后存在”：关后存在
+    ｝
+｝
+
+测试 “LSP-4. P1回归：作用域感知 references/rename 不跨函数污染同名局部变量 + didClose 清理！” ｛
+    输入：验收LSP作用域重命名与关闭清理（）
+    断言 结果【“引用数”】＝＝ 2
+    断言 结果【“重命名数”】＝＝ 2
+    断言 结果【“关后诊数”】＝＝ 0
+    断言 结果【“关后存在”】＝＝ 0
+｝
+
+函数 验收LSPLint与内联提示与工作区符号（）-》 映射《文本，文本》 ｛
+    态 ＝ 创建LSP状态（）
+    初 ＝ 反序列化（处理LSP消息（态，『{"jsonrpc":"2.0","id":50,"method":"initialize"}』））
+    力 ＝ 初【“result”】【“capabilities”】
+
+    左中引 ＝ 字节转文本（【226，128，156】）
+    右中引 ＝ 字节转文本（【226，128，157】）
+    含警码 ＝ 拼接（【
+        “引入 ” ＋ 左中引 ＋ “标准/数学库” ＋ 右中引，
+        “引入 ” ＋ 左中引 ＋ “标准/数学库” ＋ 右中引 ＋ “  ”，
+        “函数 求和计算（左数：整数，右数：整数）-》 整数 ｛”，
+        “    废 ＝ 99”，
+        “    返回 左数 ＋ 右数”，
+        “｝”，
+        “流程 主调（）-》 整数 ｛”，
+        “    返回 求和计算（10，20）”，
+        “｝”
+    】，“\n”）
+    诊通 ＝ 反序列化（处理LSP消息（态，序列化（映射 ｛
+        “jsonrpc”：“2.0”，“method”：“textDocument/didOpen”，
+        “params”：映射 ｛ “textDocument”：映射 ｛ “uri”：“file:///lint_demo.ling”，“text”：含警码 ｝ ｝
+    ｝）））
+    诊列 ＝ 诊通【“params”】【“diagnostics”】
+    有W101 ＝ 假
+    有W202 ＝ 假
+    遍历 诊 在 诊列 ｛
+        若 诊【“code”】＝＝ “W101” ＆＆ 诊【“source”】＝＝ “ling-lint” ｛ 有W101 ＝ 真 ｝
+        若 诊【“code”】＝＝ “W202” ＆＆ 诊【“source”】＝＝ “ling-lint” ｛ 有W202 ＝ 真 ｝
+    ｝
+
+    修回 ＝ 处理LSP消息（态，『{"jsonrpc":"2.0","id":51,"method":"textDocument/codeAction","params":{"textDocument":{"uri":"file:///lint_demo.ling"},"context":{"diagnostics":[]}}}』）
+    提回 ＝ 处理LSP消息（态，『{"jsonrpc":"2.0","id":52,"method":"textDocument/inlayHint","params":{"textDocument":{"uri":"file:///lint_demo.ling"}}}』）
+    搜回 ＝ 处理LSP消息（态，『{"jsonrpc":"2.0","id":53,"method":"workspace/symbol","params":{"query":"求和"}}』）
+
+    返回 映射 ｛
+        “能力全”：转文本（力【“inlayHintProvider”】＝＝ 真 ＆＆ 力【“workspaceSymbolProvider”】＝＝ 真），
+        “有W101”：转文本（有W101），
+        “有W202”：转文本（有W202），
+        “有W202快修”：转文本（包含（修回，“W202”）＆＆ 包含（修回，“删除第 2 行重复引入”）），
+        “有内联提示”：转文本（包含（提回，“左数：”）＆＆ 包含（提回，“右数：”）），
+        “搜到工作区符号”：转文本（包含（搜回，“求和计算”）＆＆ 包含（搜回，“file:///lint_demo.ling”））
+    ｝
+｝
+
+测试 “LSP-5. v2.3 增强：融合 Lint 实时诊断 + W202/W302 Quick-Fix + textDocument/inlayHint + workspace/symbol！” ｛
+    输入：验收LSPLint与内联提示与工作区符号（）
+    断言 结果【“能力全”】＝＝ “真”
+    断言 结果【“有W101”】＝＝ “真”
+    断言 结果【“有W202”】＝＝ “真”
+    断言 结果【“有W202快修”】＝＝ “真”
+    断言 结果【“有内联提示”】＝＝ “真”
+    断言 结果【“搜到工作区符号”】＝＝ “真”
+｝
+测试 “LSP-5. v2.3 实时函数参数签名提示 (textDocument/signatureHelp) 能力声明与活跃参数定位！” ｛
+    输入：验收LSP签名提示（）
+    断言 结果【“有能力”】＝＝ “真”
+    断言 结果【“活参”】＝＝ “2”
+    断言 包含（结果【“标签”】，“求和（甲：整数，乙：整数，丙：整数）-》 整数”）
+｝
+
+函数 验收LSP签名提示（）-》 映射《文本，文本》 ｛
+    源 ＝ “函数 求和（甲：整数，乙：整数，丙：整数）-》 整数 ｛ 返回 甲 ＋ 乙 ＋ 丙 ｝\n流程 主（）-》 整数 ｛\n    返回 求和（1，2，\n｝”
+    态 ＝ 创建LSP状态（）
+    初 ＝ 反序列化（处理LSP消息（态，『{"jsonrpc":"2.0","id":40,"method":"initialize"}』））
+    处理LSP消息（态，序列化（映射 ｛ “jsonrpc”：“2.0”，“method”：“textDocument/didOpen”，“params”：映射 ｛ “textDocument”：映射 ｛ “uri”：“file:///sig.ling”，“text”：源 ｝ ｝ ｝））
+    签 ＝ 反序列化（处理LSP消息（态，『{"jsonrpc":"2.0","id":41,"method":"textDocument/signatureHelp","params":{"textDocument":{"uri":"file:///sig.ling"},"position":{"line":2,"character":14}}}』））
+    有能 ＝ 初【“result”】【“capabilities”】【“signatureHelpProvider”】！＝ 无
+    返回 映射 ｛
+        “有能力”：转文本（有能），
+        “活参”：转文本（签【“result”】【“activeParameter”】），
+        “标签”：签【“result”】【“signatures”】【0】【“label”】
+    ｝
+｝

@@ -1,0 +1,16 @@
+# 单元测试：test_release_packager.ling（原 bootstrap/灵语构建打包器.ling）
+引入 “compiler/06_tooling/release_packager”
+
+测试 “PACK-1. 100% 纯 .ling RFC4648 Base64 编码 + WASM 离线 JS 打包 + 发行清单生成！” ｛
+    输入：映射 ｛
+        “b64_ling”：Base64编码字节表（【76，105，110，103】），
+        “b64_pad1”：Base64编码字节表（【76】），
+        “b64_pad2”：Base64编码字节表（【76，105】），
+        “manifest”：生成发行版清单（“2.0.0”，“dist/_pack_test_manifest.json”）
+    ｝
+    断言 结果【“b64_ling”】＝＝ “TGluZw==”
+    断言 结果【“b64_pad1”】＝＝ “TA==”
+    断言 结果【“b64_pad2”】＝＝ “TGk=”
+    断言 包含（结果【“manifest”】，“生成成功”）
+    断言 文件存在（“dist/_pack_test_manifest.json”）
+｝

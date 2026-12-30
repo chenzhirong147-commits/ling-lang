@@ -1,0 +1,140 @@
+# 单元测试：test_service_cli.ling（原 bootstrap/灵语服务与CLI.ling）
+引入 “compiler/06_tooling/service_cli”
+
+测试 “CLI-1. 纯 .ling HTTP/OpenAI 服务 + Bearer 鉴权 + REPL + 统一自举 CLI 全链路！” ｛
+    输入：服务与CLI综合验收（）
+    断言 结果【“健码”】＝＝ “200”
+    断言 结果【“拒码”】＝＝ “401”
+    断言 包含（结果【“跑果”】，“你好，灵语”）
+    断言 包含（结果【“聊果”】，“你好，自举”）
+    断言 结果【“REPL答”】＝＝ “42”
+    断言 开头是（结果【“CLI查”】，“检查通过！”）
+    断言 包含（结果【“CLI格”】，“函数 加（a：整数）”）
+    断言 包含（结果【“CLI中”】，“返回 42”）
+｝
+
+测试 “CLI-2. 真实 127.0.0.1 随机端口 WinSock2 并发 TCP HTTP 服务（/health + Bearer 401/200 + /run + 优雅关闭）！” ｛
+    输入：真实TCP端到端HTTP服务验收（）
+    断言 结果【“健码”】＝＝ “200”
+    断言 包含（结果【“健文”】，“pure-ling-serve”）
+    断言 结果【“拒码”】＝＝ “401”
+    断言 结果【“跑码”】＝＝ “200”
+    断言 包含（结果【“跑文”】，“你好TCP，灵语”）
+    断言 结果【“收尾”】＝＝ “优雅关闭”
+｝
+
+函数 验收URL中文解码与OpenAI标准协议（）-》 映射《文本，文本》 ｛
+    业务 ＝ 『流程 问候（客：文本）-》 文本 ｛ 返回 “你好，” ＋ 客 ｝』
+    配 ＝ 服务配置 ｛ 源码：业务，默认入口：“问候”，密钥：“”，允许跨域：“*”，缓存表：映射 ｛｝ ｝
+    # `%E9%97%AE%E5%80%99` 为 UTF-8 URL 编码的 `问候`
+    编跑 ＝ 处理HTTP请求（配，“POST /run/%E9%97%AE%E5%80%99 HTTP/1.1\r\n\r\n{\"input\":\"编码路径\"}”）
+    聊 ＝ 处理HTTP请求（配，“POST /v1/chat/completions HTTP/1.1\r\n\r\n{\"messages\":[{\"role\":\"user\",\"content\":\"旧问\"},{\"role\":\"user\",\"content\":\"标准消息\"}]}”）
+    返回 映射 ｛
+        “编码”：转文本（编跑。状态码），
+        “编文”：编跑。正文，
+        “聊文”：聊。正文，
+        “整型索引”：转文本（包含（聊。正文，“\"index\":0”）＆＆ ！包含（聊。正文，“\"index\":\"0\"”））
+    ｝
+｝
+
+测试 “CLI-3. P1回归：HTTP 中文路径 URL 解码 + OpenAI messages 数组末条提取 + 整型 index:0！” ｛
+    输入：验收URL中文解码与OpenAI标准协议（）
+    断言 结果【“编码”】＝＝ “200”
+    断言 包含（结果【“编文”】，“你好，编码路径”）
+    断言 包含（结果【“聊文”】，“你好，标准消息”）
+    断言 结果【“整型索引”】＝＝ “真”
+｝
+
+函数 验收SSE流式与会话持久化与AST导出（）-》 映射《文本，文本》 ｛
+    业务 ＝ 『流程 问候（客：文本）-》 文本 ｛ 返回 “回声：” ＋ 客 ｝』
+    配 ＝ 服务配置 ｛ 源码：业务，默认入口：“问候”，密钥：“”，允许跨域：“*”，缓存表：映射 ｛｝ ｝
+    会目 ＝ “dist/_cli4_sessions_” ＋ 唯一标识（）
+    规 ＝ 处理HTTP请求（配，“GET /openapi.json HTTP/1.1\r\n\r\n”，会目）
+    流 ＝ 处理HTTP请求（配，“POST /v1/chat/completions HTTP/1.1\r\n\r\n{\"stream\":true,\"session_id\":\"s01\",\"messages\":[{\"role\":\"user\",\"content\":\"你好灵语\"}]}”，会目）
+    查会 ＝ 处理HTTP请求（配，“GET /sessions/s01 HTTP/1.1\r\n\r\n”，会目）
+    删会 ＝ 处理HTTP请求（配，“DELETE /sessions/s01 HTTP/1.1\r\n\r\n”，会目）
+    ast文 ＝ 导出AST文本CLI（“examples/01_你好灵语.ling”）
+    执行外部命令（“cmd /c rmdir /s /q \"” ＋ 替换（会目，“/”，“\\”）＋ “\" >nul 2>nul”）
+    返回 映射 ｛
+        “规码”：转文本（规。状态码），
+        “流头”：转文本（包含（流。原始报文，“text/event-stream”）），
+        “流尾”：转文本（包含（流。正文，“data: [DONE]”）），
+        “查会”：查会。正文，
+        “删会”：删会。正文，
+        “AST”：ast文
+    ｝
+｝
+
+测试 “CLI-4. v1.0增强：真实 SSE 流式切片 + /openapi.json + 会话持久化读写删 + 导出AST文本CLI！” ｛
+    输入：验收SSE流式与会话持久化与AST导出（）
+    断言 结果【“规码”】＝＝ “200”
+    断言 结果【“流头”】＝＝ “真”
+    断言 结果【“流尾”】＝＝ “真”
+    断言 包含（结果【“查会”】，“你好灵语”）
+    断言 包含（结果【“删会”】，“true”）
+    断言 包含（结果【“AST”】，“表达节点数”）
+｝
+
+函数 验收自举AI模拟追踪与CORS（）-》 映射《文本，文本》 ｛
+    测果 ＝ 测试文件CLI（“examples/04_回归测试示例.ling”，真，真，假，真）
+    配 ＝ 服务配置 ｛ 源码：读文件（“examples/04_回归测试示例.ling”），默认入口：“分析工单”，密钥：“”，允许跨域：“https://ling.dev”，缓存表：映射 ｛｝ ｝
+    响 ＝ 处理HTTP请求（配，“POST /run/分析工单 HTTP/1.1\r\n\r\n{\"input\":\"订单 20261223001 马上给我退款不然去12315投诉！\"}”，“”，真，假，假）
+    返回 映射 ｛
+        “测试”：测果，
+        “服务码”：转文本（响。状态码），
+        “跨域头”：转文本（包含（响。原始报文，“Access-Control-Allow-Origin: https://ling.dev”）），
+        “服务正”：响。正文
+    ｝
+｝
+
+测试 “CLI-5. Phase 2.1 自举运行时 --mock/--trace/--cache AI任务合成与 --cors 验收！” ｛
+    输入：验收自举AI模拟追踪与CORS（）
+    断言 包含（结果【“测试”】，“通过=2 失败=0”）
+    断言 结果【“服务码”】＝＝ “200”
+    断言 结果【“跨域头”】＝＝ “真”
+    断言 包含（结果【“服务正”】，“退款”）
+    断言 包含（结果【“服务正”】，“20261223001”）
+｝
+
+函数 验收MCP服务端协议（）-》 映射《文本，文本》 ｛
+    工具源 ＝ 《《
+### 计算两数加权和
+函数 加权求和（甲：整数，乙：整数，系数：整数 ＝ 2）-》 整数 ｛
+    返回 甲 ＋ 乙 × 系数
+｝
+》》
+    初 ＝ 处理MCP消息JSON（工具源，“.”，『{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}』）
+    通 ＝ 处理MCP消息JSON（工具源，“.”，『{"jsonrpc":"2.0","method":"notifications/initialized"}』）
+    列 ＝ 处理MCP消息JSON（工具源，“.”，『{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}』）
+    调1 ＝ 处理MCP消息JSON（工具源，“.”，『{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"加权求和","arguments":{"甲":10,"乙":5}}}』）
+    调2 ＝ 处理MCP消息JSON（工具源，“.”，『{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"加权求和","arguments":{"甲":10,"乙":5,"系数":3}}}』）
+    配 ＝ 服务配置 ｛ 源码：工具源，默认入口：“加权求和”，密钥：“”，允许跨域：“*”，缓存表：映射 ｛｝ ｝
+    网列 ＝ 处理HTTP请求（配，“GET /mcp/tools HTTP/1.1\r\nHost: localhost\r\n\r\n”）
+    网调 ＝ 处理HTTP请求（配，“POST /mcp HTTP/1.1\r\nContent-Type: application/json\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"加权求和\",\"arguments\":{\"甲\":1,\"乙\":4}}}”）
+    通空 ＝ “假”
+    若 通 ＝＝ “” ｛ 通空 ＝ “真” ｝
+    返回 映射 ｛
+        “协版”：JSON取文本（初，“result.protocolVersion”，“”），
+        “通知空”：通空，
+        “工名”：JSON取文本（列，“result.tools[0].name”，“”），
+        “工描”：JSON取文本（列，“result.tools[0].description”，“”），
+        “甲型”：JSON取文本（列，“result.tools[0].inputSchema.properties.甲.type”，“”），
+        “调1文”：JSON取文本（调1，“result.content[0].text”，“”），
+        “调2文”：JSON取文本（调2，“result.content[0].text”，“”），
+        “网列码”：转文本（网列。状态码），
+        “网调文”：JSON取文本（网调。正文，“result.content[0].text”，“”）
+    ｝
+｝
+
+测试 “CLI-6. v3.2 Phase 3 MCP JSON-RPC 2.0 服务端（initialize / tools/list Schema / tools/call + HTTP /mcp）！” ｛
+    输入：验收MCP服务端协议（）
+    断言 结果【“协版”】＝＝ “2024-11-05”
+    断言 结果【“通知空”】＝＝ “真”
+    断言 结果【“工名”】＝＝ “加权求和”
+    断言 结果【“工描”】＝＝ “计算两数加权和”
+    断言 结果【“甲型”】＝＝ “integer”
+    断言 结果【“调1文”】＝＝ “20”
+    断言 结果【“调2文”】＝＝ “25”
+    断言 结果【“网列码”】＝＝ “200”
+    断言 结果【“网调文”】＝＝ “9”
+｝

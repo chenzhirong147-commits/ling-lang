@@ -1,0 +1,11 @@
+# 单元测试：test_sdk_gen.ling（原 bootstrap/灵语SDK生成器.ling）
+引入 “compiler/06_tooling/sdk_gen”
+
+测试 “SDK-1. 纯 .ling 生成强类型 Python (Pydantic v2) 与 TypeScript (Zod) SDK！” ｛
+    输入：生成PythonSDK（SDK样例源码）
+    断言 包含（结果，“class 工单结论(BaseModel):”）
+    断言 包含（结果，“评分: int = Field”）
+    断言 包含（结果，“def 分类工单(内容: str) -> 工单结论:”）
+    断言 包含（生成TypeScriptSDK（SDK样例源码），“export const 工单结论Schema = z.object({”）
+    断言 包含（生成TypeScriptSDK（SDK样例源码），“export async function 分类工单(内容: string): Promise<工单结论>”）
+｝

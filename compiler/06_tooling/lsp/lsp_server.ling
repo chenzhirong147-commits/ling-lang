@@ -1,0 +1,521 @@
+# ============================================================
+# 灵语（Ling）v4.0 Layer 6 Tooling/LSP：JSON-RPC 2.0 路由与跨平台 Stdio 主循环
+# ============================================================
+
+引入 “compiler/06_tooling/lsp/lsp_features”
+
+# ============================================================
+# 十、标准 JSON-RPC 2.0 协议分发（兼容嵌套 LSP 与扁平自测参数）
+# ============================================================
+
+函数 LSP取子映射（图：映射《文本，文本》，键：文本）-》 映射《文本，文本》 ｛
+    若 图 ＝＝ 无 ｛ 返回 映射 ｛｝ ｝
+    子 ＝ 图【键】
+    若 子 ＝＝ 无 ｛ 返回 映射 ｛｝ ｝
+    返回 合并（映射 ｛｝，子）
+｝
+
+函数 LSP取子列表（图：映射《文本，文本》，键：文本）-》 映射《文本，文本》【】 ｛
+    若 图 ＝＝ 无 ｛ 返回 【】 ｝
+    列 ＝ 图【键】
+    若 列 ＝＝ 无 ｛ 返回 【】 ｝
+    返回 切片（列，0，长度（列））
+｝
+
+函数 LSP取映射字（图：映射《文本，文本》，键：文本）-》 文本 ｛
+    若 图 ＝＝ 无 ｛ 返回 “” ｝
+    值 ＝ 图【键】
+    若 值 ＝＝ 无 ｛ 返回 “” ｝
+    返回 转文本（值）
+｝
+
+函数 提取文档URI（参：映射《文本，文本》）-》 文本 ｛
+    若 参 ＝＝ 无 ｛
+        返回 “”
+    ｝
+    td ＝ LSP取子映射（参，“textDocument”）
+    u ＝ LSP取映射字（td，“uri”）
+    若 u ！＝ “” ｛
+        返回 u
+    ｝
+    返回 LSP取映射字（参，“uri”）
+｝
+
+函数 提取文档正文（参：映射《文本，文本》）-》 文本 ｛
+    若 参 ＝＝ 无 ｛
+        返回 “”
+    ｝
+    td ＝ LSP取子映射（参，“textDocument”）
+    t ＝ LSP取映射字（td，“text”）
+    若 t ！＝ “” ｛
+        返回 t
+    ｝
+    cc ＝ LSP取子列表（参，“contentChanges”）
+    若 长度（cc）》 0 ｛
+        c0 ＝ cc【0】
+        t0 ＝ LSP取映射字（c0，“text”）
+        若 t0 ！＝ “” ｛
+            返回 t0
+        ｝
+    ｝
+    返回 LSP取映射字（参，“text”）
+｝
+
+函数 提取诊断含E0010（参：映射《文本，文本》）-》 布尔 ｛
+    若 参 ＝＝ 无 ｛
+        返回 假
+    ｝
+    ctx ＝ LSP取子映射（参，“context”）
+    diags ＝ LSP取子列表（ctx，“diagnostics”）
+    位 ＝ 0
+    循环 位 《 长度（diags）｛
+        d ＝ diags【位】
+        msg ＝ LSP取映射字（d，“message”）
+        若 msg ！＝ “” ＆＆ （包含（msg，“E0010”） 、、 包含（msg，“W303”） 、、 包含（msg，“英文标点”） 、、 包含（msg，“纯中文模式”））｛
+            返回 真
+        ｝
+        位 ＋＝ 1
+    ｝
+    返回 假
+｝
+
+函数 处理LSP消息（态：LSP状态，消息JSON：文本）-》 文本 ｛
+    请 ＝ 反序列化（“{}”）
+    尝试 ｛
+        解 ＝ 反序列化（消息JSON）
+        若 解 ！＝ 无 ｛
+            请 ＝ 解
+        ｝
+    ｝ 捕获 错 ｛
+        尝试 ｛
+            警告 ＝ 【】
+            修 ＝ 修复中文JSON（提取JSON候选（消息JSON），警告）
+            解2 ＝ 反序列化（修）
+            若 解2 ！＝ 无 ｛
+                请 ＝ 解2
+            ｝
+        ｝ 捕获 错2 ｛
+        ｝
+    ｝
+    方法 ＝ 取文本值（请【“method”】，“”）
+    有号 ＝ 请【“id”】！＝ 无
+    号JSON ＝ JSON空（）
+    若 有号 ｛
+        号JSON ＝ 序列化（请【“id”】）
+    ｝
+    参 ＝ 请【“params”】
+    若 参 ＝＝ 无 ｛
+        参 ＝ 反序列化（“{}”）
+    ｝
+
+    # 1. initialize
+    若 方法 ＝＝ “initialize” ｛
+        态。已初始化 ＝ 真
+        重命名力 ＝ JSON对象（【“prepareProvider”】，【JSON布（真）】）
+        补全力 ＝ JSON对象（【“triggerCharacters”】，【JSON数组（【JSON串（“.”），JSON串（“。”），JSON串（“:”），JSON串（“：”）】）】）
+        签名力 ＝ JSON对象（【“triggerCharacters”】，【JSON数组（【JSON串（“（”），JSON串（“(”），JSON串（“，”），JSON串（“,”）】）】）
+        能力 ＝ JSON对象（
+        【
+        “textDocumentSync”，“hoverProvider”，“definitionProvider”，“referencesProvider”，
+        “documentSymbolProvider”，“workspaceSymbolProvider”，“inlayHintProvider”，
+        “signatureHelpProvider”，“renameProvider”，“codeActionProvider”，
+        “documentFormattingProvider”，“completionProvider”
+        】，
+        【
+        JSON整（1），JSON布（真），JSON布（真），JSON布（真），
+        JSON布（真），JSON布（真），JSON布（真），
+        签名力，重命名力，JSON布（真），
+        JSON布（真），补全力
+        】
+        ）
+        服务信息 ＝ JSON对象（【“name”，“version”】，【JSON串（“ling-lsp”），JSON串（“2.3.0”）】）
+        结果JSON ＝ JSON对象（【“capabilities”，“serverInfo”】，【能力，服务信息】）
+        返回 构造JSONRPC响应（号JSON，结果JSON）
+    ｝
+
+    # 2. shutdown / exit / initialized
+    若 方法 ＝＝ “shutdown” ｛
+        返回 构造JSONRPC响应（号JSON，JSON空（））
+    ｝
+    若 方法 ＝＝ “exit” ｛
+        态。已退出 ＝ 真
+        返回 “”
+    ｝
+    若 方法 ＝＝ “initialized” ｛
+        返回 “”
+    ｝
+
+    # 3. didOpen / didChange / didSave -> textDocument/publishDiagnostics
+    若 方法 ＝＝ “textDocument/didOpen” 、、 方法 ＝＝ “textDocument/didChange” 、、 方法 ＝＝ “textDocument/didSave” ｛
+        uri ＝ 提取文档URI（参）
+        文 ＝ “”
+        若 方法 ＝＝ “textDocument/didSave” ｛
+            若 态。文档表【uri】！＝ 无 ｛
+                文 ＝ 态。文档表【uri】
+            ｝
+        ｝ 否则 ｛
+            文 ＝ 提取文档正文（参）
+            表 ＝ 态。文档表
+            表【uri】＝ 文
+            态。文档表 ＝ 表
+        ｝
+        诊项表 ＝ LSP收集诊断（文，URI取基准目录（uri））
+        诊JSON表 ＝ 【】
+        遍历 诊 在 诊项表 ｛
+            追加（诊JSON表，序列化LSP诊断项（诊））
+        ｝
+        参数JSON ＝ JSON对象（【“uri”，“diagnostics”】，【JSON串（uri），JSON数组（诊JSON表）】）
+        返回 构造JSONRPC通知（“textDocument/publishDiagnostics”，参数JSON）
+    ｝
+
+    # 3b. didClose -> 清理缓存文档并清空诊断
+    若 方法 ＝＝ “textDocument/didClose” ｛
+        uri ＝ 提取文档URI（参）
+        表 ＝ 态。文档表
+        删除（表，uri）
+        态。文档表 ＝ 表
+        参数JSON ＝ JSON对象（【“uri”，“diagnostics”】，【JSON串（uri），JSON数组（【】）】）
+        返回 构造JSONRPC通知（“textDocument/publishDiagnostics”，参数JSON）
+    ｝
+
+    # 4. textDocument/documentSymbol
+    若 方法 ＝＝ “textDocument/documentSymbol” ｛
+        uri ＝ 提取文档URI（参）
+        原 ＝ “”
+        若 态。文档表【uri】！＝ 无 ｛
+            原 ＝ 态。文档表【uri】
+        ｝
+        返回 构造JSONRPC响应（号JSON，LSP生成文档符号JSON（原））
+    ｝
+
+    # 5. textDocument/formatting
+    若 方法 ＝＝ “textDocument/formatting” ｛
+        uri ＝ 提取文档URI（参）
+        原 ＝ “”
+        若 态。文档表【uri】！＝ 无 ｛
+            原 ＝ 态。文档表【uri】
+        ｝
+        返回 构造JSONRPC响应（号JSON，LSP计算格式化JSON（原））
+    ｝
+
+    # 6. textDocument/codeAction
+    若 方法 ＝＝ “textDocument/codeAction” ｛
+        uri ＝ 提取文档URI（参）
+        原 ＝ “”
+        若 态。文档表【uri】！＝ 无 ｛
+            原 ＝ 态。文档表【uri】
+        ｝
+        含E0010 ＝ 提取诊断含E0010（参）
+        返回 构造JSONRPC响应（号JSON，LSP计算代码修复JSON（uri，原，含E0010））
+    ｝
+
+    # 7. textDocument/definition
+    若 方法 ＝＝ “textDocument/definition” ｛
+        uri ＝ 提取文档URI（参）
+        原 ＝ “”
+        若 态。文档表【uri】！＝ 无 ｛
+            原 ＝ 态。文档表【uri】
+        ｝
+        位 ＝ 参【“position”】
+        定 ＝ LSP定义结果 ｛
+            found：假，
+            uri：“”，
+            range：LSP范围 ｛ start：LSP位置 ｛ line：0，character：0 ｝，end：LSP位置 ｛ line：0，character：0 ｝ ｝
+        ｝
+        若 位 ！＝ 无 ｛
+            行0 ＝ 取整值（位【“line”】，0）
+            列0 ＝ 取整值（位【“character”】，0）
+            定 ＝ LSP查找定义按位置（uri，原，行0，列0）
+        ｝ 否则 若 参【“symbol”】！＝ 无 ｛
+            定 ＝ LSP查找定义（原，转文本（参【“symbol”】））
+            若 定。found ＆＆ 定。uri ＝＝ “” ｛
+                定。uri ＝ uri
+            ｝
+        ｝
+        若 定。found ｛
+            返回 构造JSONRPC响应（号JSON，序列化LSP位置项（LSP位置项 ｛ uri：定。uri，range：定。range ｝））
+        ｝
+        返回 构造JSONRPC响应（号JSON，JSON空（））
+    ｝
+
+    # 8. textDocument/hover
+    若 方法 ＝＝ “textDocument/hover” ｛
+        uri ＝ 提取文档URI（参）
+        原 ＝ “”
+        若 态。文档表【uri】！＝ 无 ｛
+            原 ＝ 态。文档表【uri】
+        ｝
+        位 ＝ 参【“position”】
+        若 位 ＝＝ 无 ｛
+            返回 构造JSONRPC响应（号JSON，JSON空（））
+        ｝
+        行0 ＝ 取整值（位【“line”】，0）
+        列0 ＝ 取整值（位【“character”】，0）
+        返回 构造JSONRPC响应（号JSON，LSP计算悬停JSON（uri，原，行0，列0））
+    ｝
+
+    # 9. textDocument/references
+    若 方法 ＝＝ “textDocument/references” ｛
+        uri ＝ 提取文档URI（参）
+        原 ＝ “”
+        若 态。文档表【uri】！＝ 无 ｛
+            原 ＝ 态。文档表【uri】
+        ｝
+        名 ＝ “”
+        位 ＝ 参【“position”】
+        行0 ＝ -1
+        列0 ＝ -1
+        若 位 ！＝ 无 ｛
+            行0 ＝ 取整值（位【“line”】，0）
+            列0 ＝ 取整值（位【“character”】，0）
+            信 ＝ 光标取词信息（原，行0，列0）
+            若 信。有效 ｛
+                名 ＝ 信。词
+            ｝
+        ｝ 否则 若 参【“symbol”】！＝ 无 ｛
+            名 ＝ 转文本（参【“symbol”】）
+        ｝
+        返回 构造JSONRPC响应（号JSON，LSP计算引用JSON（uri，原，名，行0，列0））
+    ｝
+
+    # 10. textDocument/prepareRename
+    若 方法 ＝＝ “textDocument/prepareRename” ｛
+        uri ＝ 提取文档URI（参）
+        原 ＝ “”
+        若 态。文档表【uri】！＝ 无 ｛
+            原 ＝ 态。文档表【uri】
+        ｝
+        位 ＝ 参【“position”】
+        若 位 ＝＝ 无 ｛
+            返回 构造JSONRPC响应（号JSON，JSON空（））
+        ｝
+        行0 ＝ 取整值（位【“line”】，0）
+        列0 ＝ 取整值（位【“character”】，0）
+        返回 构造JSONRPC响应（号JSON，LSP计算准备重命名JSON（原，行0，列0））
+    ｝
+
+    # 11. textDocument/rename
+    若 方法 ＝＝ “textDocument/rename” ｛
+        uri ＝ 提取文档URI（参）
+        原 ＝ “”
+        若 态。文档表【uri】！＝ 无 ｛
+            原 ＝ 态。文档表【uri】
+        ｝
+        新名 ＝ 取文本值（参【“newName”】，“”）
+        旧名 ＝ 取文本值（参【“oldName”】，“”）
+        位 ＝ 参【“position”】
+        行0 ＝ -1
+        列0 ＝ -1
+        若 位 ！＝ 无 ｛
+            行0 ＝ 取整值（位【“line”】，0）
+            列0 ＝ 取整值（位【“character”】，0）
+            若 旧名 ＝＝ “” ｛
+                信 ＝ 光标取词信息（原，行0，列0）
+                若 信。有效 ｛
+                    旧名 ＝ 信。词
+                ｝
+            ｝
+        ｝
+        返回 构造JSONRPC响应（号JSON，LSP计算重命名JSON（uri，原，旧名，新名，行0，列0））
+    ｝
+
+    # 12. textDocument/completion
+    若 方法 ＝＝ “textDocument/completion” ｛
+        uri ＝ 提取文档URI（参）
+        原 ＝ “”
+        若 态。文档表【uri】！＝ 无 ｛
+            原 ＝ 态。文档表【uri】
+        ｝
+        前 ＝ 取文本值（参【“prefix”】，“”）
+        位 ＝ 参【“position”】
+        行0 ＝ 0
+        列0 ＝ 0
+        若 位 ！＝ 无 ｛
+            行0 ＝ 取整值（位【“line”】，0）
+            列0 ＝ 取整值（位【“character”】，0）
+        ｝
+        返回 构造JSONRPC响应（号JSON，LSP计算补全JSON（uri，原，行0，列0，前））
+    ｝
+
+    # 13. textDocument/signatureHelp
+    若 方法 ＝＝ “textDocument/signatureHelp” ｛
+        uri ＝ 提取文档URI（参）
+        原 ＝ “”
+        若 态。文档表【uri】！＝ 无 ｛
+            原 ＝ 态。文档表【uri】
+        ｝
+        位 ＝ 参【“position”】
+        行0 ＝ 0
+        列0 ＝ 0
+        若 位 ！＝ 无 ｛
+            行0 ＝ 取整值（位【“line”】，0）
+            列0 ＝ 取整值（位【“character”】，0）
+        ｝
+        返回 构造JSONRPC响应（号JSON，LSP计算签名提示JSON（原，行0，列0））
+    ｝
+
+    # 14. textDocument/inlayHint
+    若 方法 ＝＝ “textDocument/inlayHint” ｛
+        uri ＝ 提取文档URI（参）
+        原 ＝ “”
+        若 态。文档表【uri】！＝ 无 ｛
+            原 ＝ 态。文档表【uri】
+        ｝
+        返回 构造JSONRPC响应（号JSON，LSP计算内联提示JSON（原））
+    ｝
+
+    # 15. workspace/symbol
+    若 方法 ＝＝ “workspace/symbol” ｛
+        查 ＝ LSP取映射字（参，“query”）
+        返回 构造JSONRPC响应（号JSON，LSP搜索工作区符号JSON（态，查））
+    ｝
+
+    若 有号 ｛
+        返回 构造JSONRPC响应（号JSON，JSON空（））
+    ｝
+    返回 “”
+｝
+
+# ============================================================
+# 十二、跨平台 Stdio（Win32 kernel32.dll / POSIX libc）`Content-Length` JSON-RPC 2.0 主循环
+# ============================================================
+
+函数 LSP_POSIX库（）-》 文本 ｛
+    若 加载动态库（“libSystem.B.dylib”）！＝ 0 ｛
+        返回 “libSystem.B.dylib”
+    ｝
+    返回 “libc.so.6”
+｝
+
+函数 LSP_是Windows（）-》 布尔 ｛
+    返回 加载动态库（“kernel32.dll”）！＝ 0
+｝
+
+函数 Stdio写字节（出柄：整数，正文：文本）-》 布尔 ｛
+    暂 ＝ 分配内存（长度（正文）× 4 ＋ 32）
+    字长 ＝ 写内存文本（暂，0，正文，假）－ 1
+    是Win ＝ LSP_是Windows（）
+    标库 ＝ “”
+    若 ！是Win ｛ 标库 ＝ LSP_POSIX库（） ｝
+    实写 ＝ 分配内存（8）
+    已写 ＝ 0
+    成功 ＝ 真
+    循环 已写 《 字长 ｛
+        步 ＝ 0
+        若 是Win ｛
+            写内存整数（实写，0，0，4）
+            好 ＝ 调动态库（“kernel32.dll”，“WriteFile”，“布尔”，【出柄，暂 ＋ 已写，字长 － 已写，实写，0】，【“指针”，“指针”，“整数”，“指针”，“指针”】）
+            步 ＝ 读内存整数（实写，0，4）
+            若 ！好 ｛ 步 ＝ -1 ｝
+        ｝ 否则 ｛
+            步 ＝ 调动态库（标库，“write”，“整数”，【1，暂 ＋ 已写，字长 － 已写】，【“整数”，“指针”，“整数”】）
+        ｝
+        若 步 《＝ 0 ｛
+            成功 ＝ 假
+            跳出
+        ｝
+        已写 ＋＝ 步
+    ｝
+    释放内存（实写）
+    释放内存（暂）
+    返回 成功
+｝
+
+函数 Stdio写LSP帧（出柄：整数，载荷JSON：文本）-》 布尔 ｛
+    暂 ＝ 分配内存（长度（载荷JSON）× 4 ＋ 32）
+    字长 ＝ 写内存文本（暂，0，载荷JSON，假）－ 1
+    释放内存（暂）
+    帧 ＝ “Content-Length: ” ＋ 转文本（字长）＋ “\r\n\r\n” ＋ 载荷JSON
+    返回 Stdio写字节（出柄，帧）
+｝
+
+函数 Stdio读字节步（入柄：整数，缓：整数，数量：整数，实读：整数，是Win：布尔，标库：文本）-》 整数 ｛
+    若 是Win ｛
+        写内存整数（实读，0，0，4）
+        好 ＝ 调动态库（“kernel32.dll”，“ReadFile”，“布尔”，【入柄，缓，数量，实读，0】，【“指针”，“指针”，“整数”，“指针”，“指针”】）
+        若 ！好 ｛ 返回 -1 ｝
+        返回 读内存整数（实读，0，4）
+    ｝
+    返回 调动态库（标库，“read”，“整数”，【0，缓，数量】，【“整数”，“指针”，“整数”】）
+｝
+
+函数 Stdio读LSP帧（入柄：整数）-》 文本 ｛
+    是Win ＝ LSP_是Windows（）
+    标库 ＝ “”
+    若 ！是Win ｛ 标库 ＝ LSP_POSIX库（） ｝
+    # 逐字节读头部直到 `\r\n\r\n`
+    单缓 ＝ 分配内存（8）
+    实读 ＝ 分配内存（8）
+    头字 ＝ 【】
+    头尾 ＝ “”
+    循环 真 ｛
+        步 ＝ Stdio读字节步（入柄，单缓，1，实读，是Win，标库）
+        若 步 《＝ 0 ｛
+            释放内存（单缓）
+            释放内存（实读）
+            返回 “”
+        ｝
+        写内存整数（单缓，1，0，1）
+        ch ＝ 读内存文本（单缓，0，2）
+        追加（头字，ch）
+        头尾 ＝ 头尾 ＋ ch
+        若 长度（头尾）》 4 ｛
+            头尾 ＝ 截取（头尾，长度（头尾）－ 4）
+        ｝
+        若 头尾 ＝＝ “\r\n\r\n” ｛
+            跳出
+        ｝
+    ｝
+    释放内存（单缓）
+    头文 ＝ 拼接（头字，“”）
+    体长 ＝ 0
+    遍历 行 在 分割（替换（头文，“\r\n”，“\n”），“\n”）｛
+        低 ＝ 转小写（去空白（行））
+        若 包含（低，“content-length:”）｛
+            段 ＝ 分割（低，“:”）
+            若 长度（段）》＝ 2 ｛
+                体长 ＝ 转整数（去空白（段【1】））
+            ｝
+        ｝
+    ｝
+    若 体长 《＝ 0 ｛
+        释放内存（实读）
+        返回 “”
+    ｝
+    体缓 ＝ 分配内存（体长 ＋ 16）
+    已读 ＝ 0
+    循环 已读 《 体长 ｛
+        步 ＝ Stdio读字节步（入柄，体缓 ＋ 已读，体长 － 已读，实读，是Win，标库）
+        若 步 《＝ 0 ｛
+            跳出
+        ｝
+        已读 ＋＝ 步
+    ｝
+    写内存整数（体缓，已读，0，1）
+    载荷 ＝ 读内存文本（体缓，0，已读 ＋ 1）
+    释放内存（体缓）
+    释放内存（实读）
+    返回 载荷
+｝
+
+流程 启动LSP标准输入输出服务（）-》 文本 ｛
+    入柄 ＝ 0
+    出柄 ＝ 1
+    若 LSP_是Windows（）｛
+        # STD_INPUT_HANDLE = -10, STD_OUTPUT_HANDLE = -11
+        入柄 ＝ 调动态库（“kernel32.dll”，“GetStdHandle”，“指针”，【-10】，【“整数”】）
+        出柄 ＝ 调动态库（“kernel32.dll”，“GetStdHandle”，“指针”，【-11】，【“整数”】）
+    ｝
+    态 ＝ 创建LSP状态（）
+    循环 ！态。已退出 ｛
+        请 ＝ Stdio读LSP帧（入柄）
+        若 长度（请）＝＝ 0 ｛
+            跳出
+        ｝
+        响 ＝ 处理LSP消息（态，请）
+        若 长度（响）》 0 ｛
+            Stdio写LSP帧（出柄，响）
+        ｝
+    ｝
+    返回 “LSP_STOPPED”
+｝

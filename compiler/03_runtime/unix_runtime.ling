@@ -1,0 +1,36 @@
+# ============================================================
+# 灵语（Ling）v4.0 Layer 3 Runtime：Unix (Linux x64 / macOS & Linux ARM64) 运行时装载器
+# 职责：聚合薄 PAL（pal_linux_x64 / pal_arm64_unix）与通用可移植扩展（unix_portable_ext），
+#       并直接消费 00_core/内置原语注册表 的触发关键字表。
+# ============================================================
+
+引入 “compiler/00_core/内置原语注册表”
+
+公开 函数 需要跨平台扩展运行时（源码：文本）-》 布尔 ｛
+    标 ＝ 扩展运行时触发关键字表（）
+    遍历 词 在 标 ｛
+        若 包含（源码，词）｛ 返回 真 ｝
+    ｝
+    返回 假
+｝
+
+公开 函数 生成跨平台运行时扩展源码（前缀：文本）-》 文本 ｛
+    模 ＝ 嵌入文本（“compiler/03_runtime/portable/unix_portable_ext.ling.inc”）
+    返回 替换（模，“__RT_”，前缀）
+｝
+
+公开 函数 ELF64核心运行时源码（）-》 文本 ｛
+    返回 嵌入文本（“compiler/03_runtime/pal/pal_linux_x64.ling.inc”）
+｝
+
+公开 函数 ELF64扩展前奏源码（）-》 文本 ｛
+    返回 嵌入文本（“compiler/03_runtime/pal/pal_linux_x64_ext.ling.inc”）
+｝
+
+公开 函数 ARM64核心运行时源码（）-》 文本 ｛
+    返回 嵌入文本（“compiler/03_runtime/pal/pal_arm64_unix.ling.inc”）
+｝
+
+公开 函数 ARM64扩展前奏源码（）-》 文本 ｛
+    返回 嵌入文本（“compiler/03_runtime/pal/pal_arm64_unix_ext.ling.inc”）
+｝

@@ -17,7 +17,7 @@
   配合 -Targets 使用 --diff 三引擎差分（默认启用；传 -Diff:$false 改为仅 --native）。
 .EXAMPLE
   .\scripts\verify.ps1 -Fast
-  .\scripts\verify.ps1 -Fast -Targets @("bootstrap/灵语ELF后端.ling") -Diff:$false
+  .\scripts\verify.ps1 -Fast -Targets @("tests/unit/test_elf64.ling") -Diff:$false
   .\scripts\verify.ps1 -Full
   .\scripts\verify.ps1 -Full -Seeds
 #>
@@ -105,10 +105,15 @@ if ($Full -or $Seeds) {
     }
 }
 
-# 2. 全仓静态类型检查（所有模式必跑，秒级；-Full/-Seeds 下使用最新 Stage-3 检查新语法）
+# 2. 全仓静态类型检查 + 架构分层守护（所有模式必跑，秒级；-Full/-Seeds 下使用最新 Stage-3 检查新语法）
 if (-not $Failed) {
-    Invoke-Step "check-dir (bootstrap/stdlib/examples/apps)" {
+    Invoke-Step "architecture layer & DAG guard (scripts/check_arch_layers.py)" {
+        python scripts/check_arch_layers.py; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    }
+    Invoke-Step "check-dir (compiler/bootstrap/tests/stdlib/examples/apps)" {
+        & $ActiveExe check-dir compiler; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         & $ActiveExe check-dir bootstrap; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        & $ActiveExe check-dir tests; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         & $ActiveExe check-dir stdlib; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         & $ActiveExe check-dir examples; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         & $ActiveExe check-dir apps/本地知识库助手; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -158,18 +163,18 @@ if ($Full -and -not $Failed) {
     }
 
     Invoke-Step "native backends (MIR/ARM64/ELF64/WASM/NativeLib)" {
-        foreach ($b in @("bootstrap/灵语中间表示.ling", "bootstrap/灵语ARM64后端.ling", "bootstrap/灵语ELF后端.ling", "bootstrap/灵语WASM后端.ling", "bootstrap/灵语原生库导出.ling")) {
+        foreach ($b in @("tests/unit/test_mir.ling", "tests/unit/test_arm64.ling", "tests/unit/test_elf64.ling", "tests/unit/test_wasm.ling", "tests/unit/test_native_lib.ling")) {
             & $ActiveExe test $b -n
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         }
     }
 
     Invoke-Step "toolchain (lexer/fmt/lint/pkg/MCP CLI-6)" {
-        & $ActiveExe test bootstrap/灵语词法器.ling -n; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        & $ActiveExe test bootstrap/灵语格式化器.ling -n; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        & $ActiveExe test bootstrap/灵语静态审查器.ling; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        & $ActiveExe test bootstrap/灵语包管理器.ling -n; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        & $ActiveExe test bootstrap/灵语服务与CLI.ling -n -k CLI-6; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        & $ActiveExe test tests/unit/test_lexer.ling -n; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        & $ActiveExe test tests/unit/test_formatter.ling -n; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        & $ActiveExe test tests/unit/test_linter.ling; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        & $ActiveExe test tests/unit/test_pkg_manager.ling -n; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        & $ActiveExe test tests/unit/test_service_cli.ling -n -k CLI-6; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
 
     Invoke-Step "binary structure & v3.5 feature checks (PE PDB/ELF DWARF/SIMD/DynFFI)" {
